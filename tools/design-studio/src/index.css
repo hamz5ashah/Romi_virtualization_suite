@@ -1,0 +1,70 @@
+@import "tailwindcss";
+@import "./generated/tokens.css";
+@custom-variant dark (&:where(.dark, .dark *));
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--romi-bg-canvas);
+  color: var(--romi-text-primary);
+  font-family: var(--romi-font-ui);
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+.dark body,
+.high-contrast body {
+  letter-spacing: 0.005em;
+}
+
+.font-mono-romi {
+  font-family: var(--romi-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--romi-border-focus);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: var(--romi-bg-canvas);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--romi-control-border);
+  border: 2px solid var(--romi-bg-canvas);
+  border-radius: var(--romi-radius);
+}

@@ -1,0 +1,239 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { auditThemeContrast, getContrastRatio, meetsWcagAA, type ThemeMode } from './tokens';
+import {
+  DEVELOPER_FIXED,
+  EMPTY_ABOUT_TOML,
+  getInitialsMonogram,
+  getVisibleOptionalSections,
+  parseAboutToml,
+} from './about';
+import {
+  countApprovedWireframes,
+  countByStatus,
+  filterStatusItems,
+  type StatusItem,
+} from './status';
+
+const repoRoot = path.resolve(import.meta.dirname, '../../../..');
+
+test('all Light, Dark, and High-Contrast tokens pass WCAG AA text (>= 4.5:1) and controlBorder (>= 3.0:1)', () => {
+  const themes: ThemeMode[] = ['light', 'dark', 'high-contrast'];
+  for (const mode of themes) {
+    const rows = auditThemeContrast(mode);
+    const controlBorderChecks = rows.filter((r) => r.pair.startsWith('Control border'));
+    assert.ok(controlBorderChecks.length >= 2, `Expected controlBorder checks on surface & canvas for ${mode}`);
+    for (const row of rows) {
+      assert.equal(
+        row.passes,
+        true,
+        `${mode} failed ${row.standard} on "${row.pair}": ${row.fg} on ${row.bg} = ${row.ratio}:1 (need >= ${row.required}:1)`
+      );
+    }
+  }
+});
+
+test('contrast helper computes known black/white ratio accurately', () => {
+  assert.equal(getContrastRatio('#000000', '#FFFFFF'), 21);
+  assert.equal(meetsWcagAA('#16171A', '#FFFFFF'), true);
+  assert.equal(meetsWcagAA('#999999', '#FFFFFF'), false);
+});
+
+test('Section 4 About parser hides all empty about.toml fields completely', () => {
+  const parsed = parseAboutToml(EMPTY_ABOUT_TOML);
+  assert.equal(parsed.photo, '');
+  assert.equal(parsed.extra_bio, '');
+  assert.deepEqual(parsed.education, []);
+  assert.deepEqual(parsed.experience, []);
+  assert.deepEqual(parsed.research_interests, []);
+  assert.deepEqual(parsed.notable_work, []);
+  assert.deepEqual(parsed.certifications, []);
+  assert.deepEqual(getVisibleOptionalSections(parsed), []);
+});
+
+test('Section 4 About parser loads populated fields cleanly and derives monogram', () => {
+  const sample = `
+photo = ""
+extra_bio = "Focuses on low-level hypervisor isolation."
+research_interests = ["Virtualization security", "Fuzzing"]
+[links]
+github = "https://github.com/example"
+email = ""
+`;
+  const parsed = parseAboutToml(sample);
+  assert.equal(parsed.extra_bio, 'Focuses on low-level hypervisor isolation.');
+  assert.deepEqual(parsed.research_interests, ['Virtualization security', 'Fuzzing']);
+  assert.equal(parsed.links.github, 'https://github.com/example');
+  assert.equal(parsed.links.email, '');
+  assert.deepEqual(getVisibleOptionalSections(parsed), [
+    'extra_bio',
+    'research_interests',
+    'links',
+  ]);
+  assert.equal(getInitialsMonogram(DEVELOPER_FIXED.name), 'SS');
+  assert.equal(
+    DEVELOPER_FIXED.bio,
+    'Syed Hamza Ali Shah is a software engineer and cybersecurity researcher, working across software development, security research, and more.'
+  );
+});
+
+test('filterStatusItems filters by milestone, status, and case-insensitive query behaviorally', () => {
+  const fixtures: StatusItem[] = [
+    {
+      id: 'T-01',
+      milestone: 'M0',
+      area: 'Hypervisor',
+      title: 'KVM serial guest conformance',
+      status: 'Blocked',
+      acceptanceTest: 'Runs on /dev/kvm',
+      notes: 'Requires Linux hardware virtualization',
+    },
+    {
+      id: 'T-02',
+      milestone: 'M0',
+      area: 'Design',
+      title: 'Standalone SVG wireframes',
+      status: 'In progress',
+      acceptanceTest: 'Owner approval',
+      notes: 'Awaiting sign-off',
+    },
+    {
+      id: 'T-03',
+      milestone: 'M1',
+      area: 'Storage',
+      title: 'NVMe controller stub',
+      status: 'Planned',
+      acceptanceTest: 'Boots Linux rootfs',
+      notes: 'Inbox driver target',
+    },
+    {
+      id: 'T-04',
+      milestone: 'M0',
+      area: 'Docs',
+      title: 'Threat model document',
+      status: 'Written',
+      acceptanceTest: 'File exists',
+      notes: 'Security boundary table',
+    },
+  ];
+
+  // Milestone filter only
+  const m0Only = filterStatusItems(fixtures, { milestone: 'M0', status: 'ALL', query: '' });
+  assert.deepEqual(m0Only.map((i) => i.id), ['T-01', 'T-02', 'T-04']);
+
+  // Combined milestone + status filter
+  const m0Blocked = filterStatusItems(fixtures, { milestone: 'M0', status: 'Blocked', query: '' });
+  assert.deepEqual(m0Blocked.map((i) => i.id), ['T-01']);
+
+  // Case-insensitive query across title and notes
+  const byQuery = filterStatusItems(fixtures, { milestone: 'ALL', status: 'ALL', query: 'INBOX' });
+  assert.deepEqual(byQuery.map((i) => i.id), ['T-03']);
+
+  // Zero matches
+  const none = filterStatusItems(fixtures, { milestone: 'M1', status: 'Blocked', query: '' });
+  assert.equal(none.length, 0);
+
+  // Tally behavior
+  const tally = countByStatus(fixtures);
+  assert.equal(tally.Blocked, 1);
+  assert.equal(tally['In progress'], 1);
+  assert.equal(tally.Planned, 1);
+  assert.equal(tally.Written, 1);
+  assert.equal(tally['Done (tested)'], 0);
+});
+
+test('countApprovedWireframes tracks pending, approved, and revision states behaviorally', () => {
+  const sampleSpecs = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }];
+
+  assert.deepEqual(countApprovedWireframes({}, sampleSpecs), {
+    approved: 0,
+    revision: 0,
+    pending: 4,
+    total: 4,
+  });
+
+  // Unknown IDs in approvals map are ignored
+  assert.deepEqual(
+    countApprovedWireframes(
+      {
+        a: { state: 'approved', note: '' },
+        b: { state: 'revision', note: 'Adjust spacing' },
+        unknown: { state: 'approved', note: 'stale' },
+      },
+      sampleSpecs
+    ),
+    {
+      approved: 1,
+      revision: 1,
+      pending: 2,
+      total: 4,
+    }
+  );
+});
+
+test('repository artifacts exist on disk: ADRs 0001-0007, threat model, CI, deny.toml, and 8 standalone SVG wireframes', () => {
+  const requiredFiles = [
+    'CHARTER.md',
+    'STATUS.md',
+    'FEATURES.md',
+    'SECURITY.md',
+    'about.toml',
+    'docs/third-party.md',
+    'docs/threat-model/v1.md',
+    'docs/design/tokens.json',
+    'docs/design/component-inventory.md',
+    'docs/adr/ADR-0001-process-isolation.md',
+    'docs/adr/ADR-0002-hypervisor-trait-kvm-whp.md',
+    'docs/adr/ADR-0003-rvd-disk-format-v1.md',
+    'docs/adr/ADR-0004-ipc-and-framebuffer-transport.md',
+    'docs/adr/ADR-0005-qt6-ui-boundary-and-wireframe-gate.md',
+    'docs/adr/ADR-0006-third-party-dependencies-and-sbom.md',
+    'docs/adr/ADR-0007-windows-lazy-memory-restore.md',
+    'tools/deny.toml',
+    '.github/workflows/ci.yml',
+    'docs/design/wireframes/01-main-window.svg',
+    'docs/design/wireframes/02-vm-console.svg',
+    'docs/design/wireframes/03-vm-settings.svg',
+    'docs/design/wireframes/04-virtual-network-editor.svg',
+    'docs/design/wireframes/05-snapshot-manager.svg',
+    'docs/design/wireframes/06-new-vm-wizard.svg',
+    'docs/design/wireframes/07-preferences.svg',
+    'docs/design/wireframes/08-about-developer.svg',
+    'docs/design/brand/romi-heart-color-light.svg',
+    'docs/design/brand/romi-heart-color-dark.svg',
+    'docs/design/brand/romi-heart-mono-light.svg',
+    'docs/design/brand/romi-heart-mono-dark.svg',
+  ];
+
+  for (const rel of requiredFiles) {
+    const abs = path.join(repoRoot, rel);
+    assert.ok(fs.existsSync(abs), `Missing required artifact: ${rel}`);
+    if (rel.endsWith('.svg')) {
+      const content = fs.readFileSync(abs, 'utf8');
+      assert.ok(content.includes('<svg') && content.includes('xmlns="http://www.w3.org/2000/svg"'), `Invalid standalone SVG: ${rel}`);
+      assert.ok(!content.includes('🫀'), `Emoji leaked into SVG: ${rel}`);
+    }
+  }
+});
+
+test('zero hardcoded hex colors remain in design-studio components and views', () => {
+  const dirs = [
+    path.join(repoRoot, 'tools/design-studio/src/components'),
+    path.join(repoRoot, 'tools/design-studio/src/views'),
+  ];
+  const hexPattern = /#[0-9a-fA-F]{3,8}\b/;
+  for (const dir of dirs) {
+    for (const file of fs.readdirSync(dir)) {
+      if (!file.endsWith('.tsx') && !file.endsWith('.ts')) continue;
+      const content = fs.readFileSync(path.join(dir, file), 'utf8');
+      const match = content.match(hexPattern);
+      assert.equal(
+        match,
+        null,
+        `Hardcoded hex color ${match?.[0]} found in ${file}; consume generated tokens instead`
+      );
+    }
+  }
+});

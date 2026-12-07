@@ -1,0 +1,102 @@
+/* AUTO-GENERATED from docs/design/tokens.json — do not edit by hand. Run: npm run generate:tokens */
+
+:root {
+  --romi-bg-canvas: #F3F3F4;
+  --romi-bg-surface: #FFFFFF;
+  --romi-bg-subtle: #EBECEE;
+  --romi-bg-elevated: #FFFFFF;
+  --romi-bg-selected: #F7E9EC;
+  --romi-bg-hover: #E5E6E8;
+  --romi-scrim: rgba(0, 0, 0, 0.45);
+  --romi-border: #D4D5D8;
+  --romi-control-border: #767980;
+  --romi-border-strong: #767980;
+  --romi-border-focus: #A31B2E;
+  --romi-text-primary: #16171A;
+  --romi-text-secondary: #4A4D54;
+  --romi-text-muted: #5C6068;
+  --romi-accent: #A31B2E;
+  --romi-accent-hover: #881525;
+  --romi-accent-text: #FFFFFF;
+  --romi-accent-subtle-text: #8C1727;
+  --romi-status-done: #186A3B;
+  --romi-status-progress: #9A5B00;
+  --romi-status-blocked: #A31B2E;
+  --romi-status-planned: #4A4D54;
+  --romi-console-bg: #101214;
+  --romi-console-text: #E5E7EB;
+  --romi-console-muted: #9FA6B2;
+  --romi-console-accent: #7CE0A0;
+  --romi-control-h: 28px;
+  --romi-row-py: 6px;
+  --romi-radius-sm: 2px;
+  --romi-radius: 3px;
+  --romi-radius-lg: 4px;
+  --romi-motion-fast: 80ms cubic-bezier(0.2, 0, 0, 1);
+  --romi-motion-standard: 150ms cubic-bezier(0.2, 0, 0, 1);
+  --romi-font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Noto Sans", "Ubuntu", "Cantarell", "DejaVu Sans", sans-serif;
+  --romi-font-mono: "Cascadia Mono", "DejaVu Sans Mono", "Liberation Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.dark {
+  --romi-bg-canvas: #161719;
+  --romi-bg-surface: #1E1F22;
+  --romi-bg-subtle: #25272B;
+  --romi-bg-elevated: #2A2C31;
+  --romi-bg-selected: #382026;
+  --romi-bg-hover: #2C2E33;
+  --romi-scrim: rgba(0, 0, 0, 0.55);
+  --romi-border: #33363C;
+  --romi-control-border: #6E727C;
+  --romi-border-strong: #6E727C;
+  --romi-border-focus: #E0485B;
+  --romi-text-primary: #EBEBEE;
+  --romi-text-secondary: #B4B7BF;
+  --romi-text-muted: #989CA6;
+  --romi-accent: #C92A3F;
+  --romi-accent-hover: #DD394E;
+  --romi-accent-text: #FFFFFF;
+  --romi-accent-subtle-text: #F28B97;
+  --romi-status-done: #4ADE80;
+  --romi-status-progress: #FBBF24;
+  --romi-status-blocked: #F87171;
+  --romi-status-planned: #A3A7B0;
+  --romi-console-bg: #0E1012;
+  --romi-console-text: #E5E7EB;
+  --romi-console-muted: #9FA6B2;
+  --romi-console-accent: #7CE0A0;
+}
+
+.high-contrast {
+  --romi-bg-canvas: #000000;
+  --romi-bg-surface: #0A0A0A;
+  --romi-bg-subtle: #141414;
+  --romi-bg-elevated: #141414;
+  --romi-bg-selected: #3D0912;
+  --romi-bg-hover: #222222;
+  --romi-scrim: rgba(0, 0, 0, 0.75);
+  --romi-border: #FFFFFF;
+  --romi-control-border: #FFFFFF;
+  --romi-border-strong: #FFFFFF;
+  --romi-border-focus: #FFEB3B;
+  --romi-text-primary: #FFFFFF;
+  --romi-text-secondary: #F0F0F0;
+  --romi-text-muted: #D9D9D9;
+  --romi-accent: #FF4D63;
+  --romi-accent-hover: #FF7082;
+  --romi-accent-text: #000000;
+  --romi-accent-subtle-text: #FF94A2;
+  --romi-status-done: #66FF99;
+  --romi-status-progress: #FFEB3B;
+  --romi-status-blocked: #FF6B7D;
+  --romi-status-planned: #FFFFFF;
+  --romi-console-bg: #000000;
+  --romi-console-text: #FFFFFF;
+  --romi-console-muted: #D9D9D9;
+  --romi-console-accent: #66FF99;
+}
+
+.density-compact {
+  --romi-control-h: 24px;
+  --romi-row-py: 3px;
+}

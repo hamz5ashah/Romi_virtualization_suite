@@ -1,0 +1,73 @@
+name: Romi CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  design-studio:
+    name: Design Tokens, Wireframes & Studio Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run generate:tokens
+      - run: npm run generate:wireframes
+      - run: git diff --exit-code docs/design/ tools/design-studio/src/generated/
+      - run: npm test
+      - run: npm run lint
+      - run: npm run build
+
+  supply-chain-and-sbom:
+    name: cargo-deny, cargo-audit & CycloneDX SBOM
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Cargo workspace presence
+        id: cargo_check
+        run: |
+          if [ -f Cargo.toml ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Rust workspace Cargo.toml not yet committed (M0-08 pending native host)."
+          fi
+      - name: Install Rust toolchain
+        if: steps.cargo_check.outputs.exists == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Run rustfmt & clippy
+        if: steps.cargo_check.outputs.exists == 'true'
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run cargo-deny (licenses, bans, advisories, sources)
+        if: steps.cargo_check.outputs.exists == 'true'
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          arguments: --config tools/deny.toml check all
+      - name: Run cargo-audit
+        if: steps.cargo_check.outputs.exists == 'true'
+        uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Generate CycloneDX SBOM
+        if: steps.cargo_check.outputs.exists == 'true'
+        run: |
+          cargo install cargo-cyclonedx --locked
+          cargo cyclonedx --format json --override-filename romi-sbom
+      - name: Upload CycloneDX SBOM artifact
+        if: steps.cargo_check.outputs.exists == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: romi-cyclonedx-sbom
+          path: "**/romi-sbom*.json"
+          if-no-files-found: error
