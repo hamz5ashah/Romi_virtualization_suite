@@ -1,0 +1,16 @@
+# Optional developer metadata for the About window (Section 4).
+# Any empty field is hidden completely so no placeholder text is ever shown.
+
+photo = ""
+extra_bio = ""
+education = []
+experience = []
+research_interests = []
+notable_work = []
+certifications = []
+
+[links]
+github = ""
+linkedin = ""
+website = ""
+email = ""

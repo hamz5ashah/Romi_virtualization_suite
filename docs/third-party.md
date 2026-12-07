@@ -1,0 +1,18 @@
+# Third-Party Dependency Policy (`docs/third-party.md`)
+
+All core components (VMM, device models, `.rvd` disk format and storage engine, user-mode virtual switch and TCP/IP stack, ACPI/SMBIOS generators, snapshot engine, guest agents, Qt GUI, installers, and updater) are written in-house.
+
+## Pre-Approved Exceptions
+
+| Component | Usage | License Policy | Linking / Integration |
+| --- | --- | --- | --- |
+| Qt 6 (Widgets, Gui, Core, Network) | Cross-platform native desktop GUI | LGPLv3 modules only | Dynamically linked |
+| EDK II (OVMF) | UEFI firmware with Secure Boot | BSD-2-Clause-Patent | Built from audited source |
+| TPM 2.0 Reference Implementation | Virtual TPM 2.0 (`vTPM`) | BSD-3-Clause | Isolated per-VM state |
+| Audited Cryptography | AES-256-XTS, Argon2id, BLAKE3 | MIT / Apache-2.0 / CC0 | Pinned & vendored |
+| zstd | `.rvd` cluster compression | BSD-3-Clause | Pinned & vendored |
+| Rust std + audited crate allow-list | Core VMM, daemon, CLI, agent | MIT / Apache-2.0 / BSD | Enforced by `cargo-deny` & `cargo-audit` |
+| OS & Kernel APIs | KVM, WHP, `io_uring`, IOCP, WASAPI, PipeWire | OS-provided | Direct FFI / syscalls |
+
+Any dependency outside this table requires an ADR with a license and security review. GPL or AGPL dependencies require explicit written approval from Syed Hamza Ali Shah.
+CI enforces pinned vendoring, `cargo-deny`, `cargo-audit`, and CycloneDX SBOM generation.
