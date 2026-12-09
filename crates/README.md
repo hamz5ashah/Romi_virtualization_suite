@@ -1,21 +1,21 @@
 # `crates/` — Romi Rust Workspace
 
 Status:
-- `M0-08` (`crates/romi-hv`): **In progress** — Workspace `Cargo.toml` and `crates/romi-hv` (`Hypervisor` / `VirtualMachine` / `Vcpu` traits, typed `VmExit`s, `#![forbid(unsafe_code)]` outside OS backend modules, test-only in-memory mock, conformance suite, `ADR-0008`) are committed and wired into `.github/workflows/ci.yml` (`ubuntu-24.04` + `windows-2025`), awaiting green CI run + linked run URL.
-- `M0-09` (Linux KVM guest): **Blocked** — Awaiting `.github/workflows/virt-probe.yml` results (`/dev/kvm` availability) and owner approval of `ADR-0008`.
-- `M0-10` (Windows WHP guest): **Blocked** — Awaiting `.github/workflows/virt-probe.yml` results (`HypervisorPlatform` / `VirtualizationFirmwareEnabled`) and owner approval of `ADR-0008`.
+- `M0-08` (`crates/romi-hv` core): **Done (tested)** — CI run #5 (`25b3d49`, `ubuntu-24.04` + `windows-2025`). The `#[cfg(test)]` in-memory mock is **not** a hypervisor backend.
+- `M0-09` (Linux KVM guest): **Done (tested)** — CI run `48307294230` (`ubuntu-24.04`: `test kvm_real_mode_guest_prints_ok_and_halts ... ok`).
+- `M0-10` (Windows WHP guest): **In progress** — Implemented in `crates/romi-hv/src/whp.rs` (`windows-sys`, `ADR-0008` Option W1) with `tests/whp_guest.rs`; becomes **Done** only when a CI log shows the WHP guest test actually ran and passed on `windows-2025`.
 
-## Implemented in `crates/romi-hv` (`M0-08`)
+## Structure of `crates/romi-hv`
 
 - `crates/romi-hv/src/lib.rs` — `#![deny(unsafe_code)]` root exporting safe core types + OS modules `kvm` (`#[cfg(target_os = "linux")]`) and `whp` (`#[cfg(target_os = "windows")]`).
 - `crates/romi-hv/src/traits.rs`, `memory.rs`, `regs.rs`, `error.rs`, `conformance.rs` — All enforce `#![forbid(unsafe_code)]`.
-- `crates/romi-hv/src/mock.rs` — Strict `#[cfg(test)]` test-only in-memory mock (`#![forbid(unsafe_code)]`); NOT a production hypervisor backend and does not satisfy `M0-09` or `M0-10`.
-- `crates/romi-hv/src/kvm.rs` & `whp.rs` — Explicit `STUB(romi)` backend stubs with zero external crates added outside `docs/third-party.md`.
+- `crates/romi-hv/src/mock.rs` — Strict `#[cfg(test)]` test-only in-memory mock (`#![forbid(unsafe_code)]`); NOT a production hypervisor backend.
+- `crates/romi-hv/src/kvm.rs` — Linux KVM backend (`M0-09` Done).
+- `crates/romi-hv/src/whp.rs` — Windows WHP backend (`windows-sys` under `[target.'cfg(target_os = "windows")'.dependencies]`, runtime `WinHvPlatform.dll` loader, `M0-10` In progress).
 
-## Open `STUB(romi)` Functions (also tracked in `STATUS.md`)
+## Open `STUB(romi)` Functions
 
-- Linux (`crates/romi-hv/src/kvm.rs`): `STUB(romi):hv-kvm-open`, `STUB(romi):hv-kvm-create-vm`, `STUB(romi):hv-kvm-map-memory`, `STUB(romi):hv-kvm-unmap-memory`, `STUB(romi):hv-kvm-create-vcpu`, `STUB(romi):hv-kvm-vcpu-run`, `STUB(romi):hv-kvm-get-regs`, `STUB(romi):hv-kvm-set-regs`, `STUB(romi):hv-kvm-get-sregs`, `STUB(romi):hv-kvm-set-sregs`.
-- Windows (`crates/romi-hv/src/whp.rs`): `STUB(romi):hv-whp-probe`, `STUB(romi):hv-whp-create-partition`, `STUB(romi):hv-whp-map-gpa-range`, `STUB(romi):hv-whp-unmap-gpa-range`, `STUB(romi):hv-whp-create-vp`, `STUB(romi):hv-whp-run-vp`, `STUB(romi):hv-whp-get-regs`, `STUB(romi):hv-whp-set-regs`, `STUB(romi):hv-whp-get-sregs`, `STUB(romi):hv-whp-set-sregs`.
+Zero open `STUB(romi)` items remain in `crates/romi-hv`. Only `STUB(romi):qt6-shell` (`ui/README.md`) remains open, held at the `M0-06` wireframe approval gate.
 
 ## CI / Native Commands
 
@@ -25,3 +25,4 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo build --workspace --all-targets
 cargo test --workspace
 ```
+

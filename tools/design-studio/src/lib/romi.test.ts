@@ -193,6 +193,7 @@ test('repository artifacts exist on disk: ADRs 0001-0008, threat model, CI, virt
     'crates/romi-hv/src/kvm.rs',
     'crates/romi-hv/src/whp.rs',
     'crates/romi-hv/tests/kvm_guest.rs',
+    'crates/romi-hv/tests/whp_guest.rs',
     'crates/romi-hv/tests/public_api.rs',
     'docs/third-party.md',
     'docs/threat-model/v1.md',
@@ -304,6 +305,9 @@ test('CI workflow pins every uses: entry to a 40-char commit SHA, checks /dev/kv
     'cargo test --workspace',
     'if [ -e /dev/kvm ]',
     'kvm_real_mode_guest_prints_ok_and_halts',
+    'HypervisorPlatform',
+    'WHvGetCapability',
+    '--test whp_guest',
     'SKIPPED:',
     'cargo-deny-action',
     'rustsec/audit-check',
@@ -355,10 +359,12 @@ test('CI workflow pins every uses: entry to a 40-char commit SHA, checks /dev/kv
   assert.ok(ci.includes('rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998'), 'ci.yml must keep cargo-audit intact');
 });
 
-test('crates/romi-hv adds zero unapproved crates, forbids unsafe outside kvm/whp, implements KVM + OK\\n test, and tracks every WHP STUB(romi) in STATUS.md', async () => {
+test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside kvm/whp, implements KVM + WHP OK\\n tests, and tracks honest status', async () => {
   const hvCargo = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/Cargo.toml'), 'utf8');
-  const depsSection = hvCargo.split('[dependencies]')[1] ?? '';
-  assert.equal(depsSection.trim(), '', 'crates/romi-hv/Cargo.toml must not declare external crates until ADR-0008 approval');
+  const [beforeWinDeps, winDepsSection = ''] = hvCargo.split("[target.'cfg(target_os = \"windows\")'.dependencies]");
+  const baseDeps = (beforeWinDeps.split('[dependencies]')[1] ?? '').trim();
+  assert.equal(baseDeps, '', 'crates/romi-hv/Cargo.toml [dependencies] must stay empty');
+  assert.ok(winDepsSection.includes('windows-sys'), 'Expected windows-sys under Windows target dependencies');
 
   const forbidModules = [
     'crates/romi-hv/src/error.rs',
@@ -368,6 +374,7 @@ test('crates/romi-hv adds zero unapproved crates, forbids unsafe outside kvm/whp
     'crates/romi-hv/src/conformance.rs',
     'crates/romi-hv/src/mock.rs',
     'crates/romi-hv/tests/kvm_guest.rs',
+    'crates/romi-hv/tests/whp_guest.rs',
     'crates/romi-hv/tests/public_api.rs',
   ];
   for (const rel of forbidModules) {
@@ -401,19 +408,44 @@ test('crates/romi-hv adds zero unapproved crates, forbids unsafe outside kvm/whp
     'kvm_guest.rs must verify the tiny real-mode COM1 OK\\n payload and VmExit::Hlt'
   );
 
-  const statusMd = fs.readFileSync(path.join(repoRoot, 'STATUS.md'), 'utf8');
-  assert.ok(statusMd.includes('25b3d49') && statusMd.includes('NOT a hypervisor backend'), 'STATUS.md must link commit 25b3d49 and note mock is not a backend');
-
-  const { STATUS_ITEMS, STUB_LEDGER } = await import('./status');
-  const ledgerMarkers = new Set(STUB_LEDGER.map((s) => s.marker));
-
-  const whpSrc = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/src/whp.rs'), 'utf8');
-  const whpMatches = whpSrc.match(/STUB\(romi\):[a-z0-9-]+/g) ?? [];
-  assert.ok(whpMatches.length > 0, 'Expected STUB(romi) markers in whp.rs');
-  for (const marker of new Set(whpMatches)) {
-    assert.ok(statusMd.includes(marker), `${marker} from whp.rs must be listed in STATUS.md`);
-    assert.ok(ledgerMarkers.has(marker), `${marker} from whp.rs must be listed in status.ts STUB_LEDGER`);
+  const whpRs = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/src/whp.rs'), 'utf8');
+  assert.equal(whpRs.match(/STUB\(romi\):[a-z0-9-]+/g), null, 'whp.rs should have zero STUB(romi) markers after M0-10 implementation');
+  assert.equal(whpRs.match(/#!?\[allow\(/g)?.length ?? 0, 1, 'whp.rs may only have the top-level #![allow(unsafe_code)]');
+  assert.ok(whpRs.includes('SAFETY:'), 'whp.rs must document every unsafe block with a SAFETY comment');
+  for (const whpSymbol of [
+    'windows_sys',
+    'WHvGetCapability',
+    'WHvCreatePartition',
+    'WHvSetupPartition',
+    'WHvDeletePartition',
+    'WHvMapGpaRange',
+    'WHvUnmapGpaRange',
+    'WHvCreateVirtualProcessor',
+    'WHvRunVirtualProcessor',
+    'WHvGetVirtualProcessorRegisters',
+    'WHvSetVirtualProcessorRegisters',
+  ]) {
+    assert.ok(whpRs.includes(whpSymbol), `whp.rs must use ${whpSymbol}`);
   }
+
+  const whpGuestTest = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/tests/whp_guest.rs'), 'utf8');
+  assert.ok(
+    whpGuestTest.includes('whp_real_mode_guest_prints_ok_and_halts') &&
+      whpGuestTest.includes('WHvCapabilityCodeHypervisorPresent') &&
+      whpGuestTest.includes('SKIPPED:') &&
+      whpGuestTest.includes('0x03F8') &&
+      whpGuestTest.includes('b"OK\\n"') &&
+      whpGuestTest.includes('VmExit::Hlt'),
+    'whp_guest.rs must probe WHvCapabilityCodeHypervisorPresent, report SKIPPED if unavailable, and test COM1 OK\\n + Hlt'
+  );
+
+  const statusMd = fs.readFileSync(path.join(repoRoot, 'STATUS.md'), 'utf8');
+  assert.ok(
+    statusMd.includes('25b3d49') && statusMd.includes('48307294230') && statusMd.includes('NOT a hypervisor backend'),
+    'STATUS.md must link commits/runs and note mock is not a backend'
+  );
+
+  const { STATUS_ITEMS } = await import('./status');
 
   const m06 = STATUS_ITEMS.find((i) => i.id === 'M0-06');
   const m08 = STATUS_ITEMS.find((i) => i.id === 'M0-08');
@@ -421,8 +453,8 @@ test('crates/romi-hv adds zero unapproved crates, forbids unsafe outside kvm/whp
   const m10 = STATUS_ITEMS.find((i) => i.id === 'M0-10');
   assert.equal(m06?.status, 'In progress');
   assert.equal(m08?.status, 'Done (tested)');
-  assert.equal(m09?.status, 'In progress');
-  assert.equal(m10?.status, 'Blocked');
+  assert.equal(m09?.status, 'Done (tested)');
+  assert.equal(m10?.status, 'In progress');
 });
 
 test('zero hardcoded hex colors remain in design-studio components and views', () => {

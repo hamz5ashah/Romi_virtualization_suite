@@ -236,18 +236,18 @@ export const STATUS_ITEMS: StatusItem[] = [
     milestone: 'M0',
     area: 'Hypervisor Linux',
     title: 'KVM backend running tiny real-mode guest writing "OK\\n" to COM1 (0x3F8)',
-    status: 'In progress',
+    status: 'Done (tested)',
     acceptanceTest: 'Hardware test boots payload on /dev/kvm in CI and captures exact bytes b"OK\\n" + VmExit::Hlt.',
-    notes: 'Implemented in crates/romi-hv/src/kvm.rs (interim zero-crate FFI); ioctl audit fixed after ubuntu-24.04 udev /dev/kvm access succeeded. Stays In progress until CI log proves kvm_real_mode_guest_prints_ok_and_halts passed.',
+    notes: 'Verified in CI run 48307294230 (ubuntu-24.04): test kvm_real_mode_guest_prints_ok_and_halts ... ok (1 passed). Limits: Linux/KVM only; no Windows/WHP guest yet; no kernel boot yet (that is M1).',
   },
   {
     id: 'M0-10',
     milestone: 'M0',
     area: 'Hypervisor Windows',
-    title: 'WHP backend running identical serial-port guest on Windows 10/11',
-    status: 'Blocked',
-    acceptanceTest: 'Same conformance suite passes on windows-2025 / Windows 10/11 with WHP enabled.',
-    notes: 'Blocked until owner pastes Windows virt-probe.yml result and approves ADR-0008. Test-only mock is not a backend.',
+    title: 'WHP backend running identical serial-port guest ("OK\\n" to COM1) on Windows 10/11',
+    status: 'In progress',
+    acceptanceTest: 'Same real-mode COM1 guest runs and passes on windows-2025 / Windows 10/11 with WHP active.',
+    notes: 'Implemented in crates/romi-hv/src/whp.rs (windows-sys, ADR-0008 Option W1) and tests/whp_guest.rs. Becomes Done only when a CI log shows whp_real_mode_guest_prints_ok_and_halts actually ran and passed (stays Blocked if SKIPPED). Test-only mock is not a backend.',
   },
   {
     id: 'M1-01',
@@ -342,66 +342,6 @@ export const STATUS_ITEMS: StatusItem[] = [
 ];
 
 export const STUB_LEDGER: StubEntry[] = [
-  {
-    marker: 'STUB(romi):hv-whp-probe',
-    location: 'crates/romi-hv/src/whp.rs (WhpHypervisor::open)',
-    milestone: 'M0',
-    blocker: 'WHvGetCapability probe awaiting virt-probe.yml & ADR-0008.',
-  },
-  {
-    marker: 'STUB(romi):hv-whp-create-partition',
-    location: 'crates/romi-hv/src/whp.rs (WhpHypervisor::create_vm)',
-    milestone: 'M0',
-    blocker: 'WHvCreatePartition + WHvSetupPartition awaiting virt-probe.yml & ADR-0008.',
-  },
-  {
-    marker: 'STUB(romi):hv-whp-map-gpa-range',
-    location: 'crates/romi-hv/src/whp.rs (WhpVm::map_memory)',
-    milestone: 'M0',
-    blocker: 'WHvMapGpaRange awaiting virt-probe.yml & ADR-0008.',
-  },
-  {
-    marker: 'STUB(romi):hv-whp-unmap-gpa-range',
-    location: 'crates/romi-hv/src/whp.rs (WhpVm::unmap_memory)',
-    milestone: 'M0',
-    blocker: 'WHvUnmapGpaRange awaiting virt-probe.yml & ADR-0008.',
-  },
-  {
-    marker: 'STUB(romi):hv-whp-create-vp',
-    location: 'crates/romi-hv/src/whp.rs (WhpVm::create_vcpu)',
-    milestone: 'M0',
-    blocker: 'WHvCreateVirtualProcessor awaiting virt-probe.yml & ADR-0008.',
-  },
-  {
-    marker: 'STUB(romi):hv-whp-run-vp',
-    location: 'crates/romi-hv/src/whp.rs (WhpVcpu::run)',
-    milestone: 'M0',
-    blocker: 'WHvRunVirtualProcessor awaiting virt-probe.yml & ADR-0008.',
-  },
-  {
-    marker: 'STUB(romi):hv-whp-get-regs',
-    location: 'crates/romi-hv/src/whp.rs (WhpVcpu::get_regs)',
-    milestone: 'M0',
-    blocker: 'WHvGetVirtualProcessorRegisters (GP) awaiting virt-probe.yml & ADR-0008.',
-  },
-  {
-    marker: 'STUB(romi):hv-whp-set-regs',
-    location: 'crates/romi-hv/src/whp.rs (WhpVcpu::set_regs)',
-    milestone: 'M0',
-    blocker: 'WHvSetVirtualProcessorRegisters (GP) awaiting virt-probe.yml & ADR-0008.',
-  },
-  {
-    marker: 'STUB(romi):hv-whp-get-sregs',
-    location: 'crates/romi-hv/src/whp.rs (WhpVcpu::get_sregs)',
-    milestone: 'M0',
-    blocker: 'WHvGetVirtualProcessorRegisters (sregs) awaiting virt-probe.yml & ADR-0008.',
-  },
-  {
-    marker: 'STUB(romi):hv-whp-set-sregs',
-    location: 'crates/romi-hv/src/whp.rs (WhpVcpu::set_sregs)',
-    milestone: 'M0',
-    blocker: 'WHvSetVirtualProcessorRegisters (sregs) awaiting virt-probe.yml & ADR-0008.',
-  },
   {
     marker: 'STUB(romi):qt6-shell',
     location: 'ui/README.md (held at M0-06 wireframe approval gate)',

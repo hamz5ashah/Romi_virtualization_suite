@@ -110,6 +110,14 @@ impl Backing {
             Self::Bytes(bytes) => bytes.as_ptr() as usize as u64,
         }
     }
+
+    #[cfg(target_os = "windows")]
+    fn as_whp_source_usize(&self) -> usize {
+        match self {
+            Self::Pages(pages) => pages.as_ptr() as usize,
+            Self::Bytes(bytes) => bytes.as_ptr() as usize,
+        }
+    }
 }
 
 /// Safe, thread-sharable host backing storage for guest physical RAM regions.
@@ -207,6 +215,14 @@ impl HostMemory {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .as_userspace_addr()
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn as_whp_userspace_addr(&self) -> usize {
+        self.backing
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_whp_source_usize()
     }
 }
 

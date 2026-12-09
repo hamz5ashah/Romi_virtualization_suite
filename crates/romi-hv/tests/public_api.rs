@@ -88,25 +88,12 @@ fn linux_kvm_backend_is_implemented_not_stubbed() {
 
 #[cfg(target_os = "windows")]
 #[test]
-fn windows_whp_backend_is_explicitly_stubbed_until_virt_probe_and_adr_0008() {
+fn windows_whp_backend_is_implemented_not_stubbed() {
     use romi_hv::{Hypervisor, WhpHypervisor};
 
-    let stub_hv = WhpHypervisor::default();
-    assert_eq!(stub_hv.name(), "whp");
-    let open_res = WhpHypervisor::open();
-    assert!(matches!(
-        open_res,
-        Err(HvError::NotImplemented {
-            marker: "STUB(romi):hv-whp-probe",
-            ..
-        })
-    ));
-    let create_res = stub_hv.create_vm();
-    assert!(matches!(
-        create_res,
-        Err(HvError::NotImplemented {
-            marker: "STUB(romi):hv-whp-create-partition",
-            ..
-        })
-    ));
+    match WhpHypervisor::open() {
+        Ok(hv) => assert_eq!(hv.name(), "whp"),
+        Err(HvError::BackendFailure { .. }) => {}
+        Err(other) => panic!("expected Ok or BackendFailure when probing WHP, got {other:?}"),
+    }
 }
