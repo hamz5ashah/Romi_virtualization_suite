@@ -29,6 +29,8 @@ pub enum HvError {
         marker: &'static str,
         detail: &'static str,
     },
+    /// Hypervisor reported an unsupported kernel or platform API version.
+    UnsupportedApiVersion { found: i32, expected: i32 },
     /// OS hypervisor API returned a platform error code.
     BackendFailure { code: i32, context: &'static str },
 }
@@ -58,6 +60,12 @@ impl fmt::Display for HvError {
             }
             Self::NotImplemented { marker, detail } => {
                 write!(f, "{marker} not implemented: {detail}")
+            }
+            Self::UnsupportedApiVersion { found, expected } => {
+                write!(
+                    f,
+                    "unsupported hypervisor API version {found} (expected {expected})"
+                )
             }
             Self::BackendFailure { code, context } => {
                 write!(f, "hypervisor backend error ({code}) in {context}")

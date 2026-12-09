@@ -14,6 +14,7 @@ use crate::traits::{Hypervisor, IoDirection, Vcpu, VirtualMachine, VmExit};
 
 const PAGE_SIZE: usize = 4096;
 const KVM_API_VERSION: c_int = 12;
+const KVM_CAP_USER_MEMORY: c_ulong = 3;
 const KVM_MEM_READONLY: u32 = 1;
 
 const KVM_EXIT_IO: u32 = 2;
@@ -52,6 +53,7 @@ const fn kvm_iow<T>(nr: u32) -> c_ulong {
 
 const KVM_GET_API_VERSION: c_ulong = kvm_io(0x00);
 const KVM_CREATE_VM: c_ulong = kvm_io(0x01);
+const KVM_CHECK_EXTENSION: c_ulong = kvm_io(0x03);
 const KVM_GET_VCPU_MMAP_SIZE: c_ulong = kvm_io(0x04);
 const KVM_CREATE_VCPU: c_ulong = kvm_io(0x41);
 const KVM_SET_USER_MEMORY_REGION: c_ulong = kvm_iow::<KvmUserspaceMemoryRegion>(0x46);
@@ -363,9 +365,43 @@ impl Drop for KvmFd {
     }
 }
 
-fn last_backend_err(context: &'static str) -> HvError {
-    let code = io::Error::last_os_error().raw_os_error().unwrap_or(-1);
-    HvError::BackendFailure { code, context }
+macro_rules! kvm_errno_context {
+    ($op:literal, $code:expr) => {
+        match $code {
+            1 => concat!("EPERM in ", $op),
+            2 => concat!("ENOENT in ", $op),
+            4 => concat!("EINTR in ", $op),
+            5 => concat!("EIO in ", $op),
+            9 => concat!("EBADF in ", $op),
+            11 => concat!("EAGAIN in ", $op),
+            12 => concat!("ENOMEM in ", $op),
+            13 => concat!("EACCES in ", $op),
+            14 => concat!("EFAULT in ", $op),
+            16 => concat!("EBUSY in ", $op),
+            17 => concat!("EEXIST in ", $op),
+            19 => concat!("ENODEV in ", $op),
+            22 => concat!("EINVAL in ", $op),
+            24 => concat!("EMFILE in ", $op),
+            28 => concat!("ENOSPC in ", $op),
+            38 => concat!("ENOSYS in ", $op),
+            95 => concat!("EOPNOTSUPP in ", $op),
+            _ => concat!("ERRNO in ", $op),
+        }
+    };
+}
+
+macro_rules! kvm_backend_err {
+    ($op:literal, $code:expr) => {{
+        let code: i32 = $code;
+        HvError::BackendFailure {
+            code,
+            context: kvm_errno_context!($op, code),
+        }
+    }};
+    ($op:literal) => {{
+        let code = io::Error::last_os_error().raw_os_error().unwrap_or(-1);
+        kvm_backend_err!($op, code)
+    }};
 }
 
 /// Linux KVM hypervisor backend (`/dev/kvm`).
@@ -380,31 +416,46 @@ pub struct KvmHypervisor {
 }
 
 impl KvmHypervisor {
-    /// Opens `/dev/kvm`, checks `KVM_API_VERSION == 12`, and reads `KVM_GET_VCPU_MMAP_SIZE`.
+    /// Opens `/dev/kvm`, verifies API version 12 and `KVM_CAP_USER_MEMORY`, and reads mmap size.
     pub fn open() -> HvResult<Self> {
         // SAFETY: `DEV_KVM` is a static NUL-terminated ASCII path and `O_RDWR | O_CLOEXEC`
         // takes no mode argument.
         let fd = unsafe { open(DEV_KVM.as_ptr().cast::<c_char>(), O_RDWR | O_CLOEXEC) };
         let Some(kvm_fd) = KvmFd::from_raw(fd) else {
-            return Err(last_backend_err("open(/dev/kvm)"));
+            return Err(kvm_backend_err!("open(/dev/kvm)"));
         };
 
-        // SAFETY: `kvm_fd` is open and `KVM_GET_API_VERSION` takes zero pointer arguments.
-        let api_version = unsafe { ioctl(kvm_fd.raw(), KVM_GET_API_VERSION) };
+        // Kernel expects 3rd arg: `0` (`c_ulong`; non-zero fails with EINVAL).
+        // SAFETY: `kvm_fd` is open and `KVM_GET_API_VERSION` takes integer `0`.
+        let api_version = unsafe { ioctl(kvm_fd.raw(), KVM_GET_API_VERSION, 0 as c_ulong) };
         if api_version < 0 {
-            return Err(last_backend_err("KVM_GET_API_VERSION"));
+            return Err(kvm_backend_err!("KVM_GET_API_VERSION"));
         }
         if api_version != KVM_API_VERSION {
-            return Err(HvError::BackendFailure {
-                code: api_version,
-                context: "unsupported KVM API version (expected 12)",
+            return Err(HvError::UnsupportedApiVersion {
+                found: api_version,
+                expected: KVM_API_VERSION,
             });
         }
 
-        // SAFETY: `kvm_fd` is open and `KVM_GET_VCPU_MMAP_SIZE` takes zero pointer arguments.
+        // Kernel expects 3rd arg: extension number `KVM_CAP_USER_MEMORY` (`c_ulong`).
+        // SAFETY: `kvm_fd` is open and `KVM_CHECK_EXTENSION` takes a `c_ulong` capability ID.
+        let cap = unsafe { ioctl(kvm_fd.raw(), KVM_CHECK_EXTENSION, KVM_CAP_USER_MEMORY) };
+        if cap < 0 {
+            return Err(kvm_backend_err!("KVM_CHECK_EXTENSION"));
+        }
+        if cap == 0 {
+            return Err(HvError::BackendFailure {
+                code: 0,
+                context: "KVM_CAP_USER_MEMORY unsupported in KVM_CHECK_EXTENSION",
+            });
+        }
+
+        // Kernel expects 3rd arg: `0` (`c_ulong`).
+        // SAFETY: `kvm_fd` is open and `KVM_GET_VCPU_MMAP_SIZE` takes integer `0`.
         let mmap_size_raw = unsafe { ioctl(kvm_fd.raw(), KVM_GET_VCPU_MMAP_SIZE, 0 as c_ulong) };
         if mmap_size_raw < 0 {
-            return Err(last_backend_err("KVM_GET_VCPU_MMAP_SIZE"));
+            return Err(kvm_backend_err!("KVM_GET_VCPU_MMAP_SIZE"));
         }
         let Ok(vcpu_mmap_size) = usize::try_from(mmap_size_raw) else {
             return Err(HvError::BackendFailure {
@@ -424,6 +475,17 @@ impl KvmHypervisor {
             vcpu_mmap_size,
         })
     }
+
+    /// Queries KVM capability support for an extension number via `KVM_CHECK_EXTENSION`.
+    pub fn check_extension(&self, cap: u32) -> HvResult<i32> {
+        // Kernel expects 3rd arg: extension capability number (`c_ulong`).
+        // SAFETY: `self.kvm_fd` is open and `KVM_CHECK_EXTENSION` takes a `c_ulong` extension ID.
+        let rc = unsafe { ioctl(self.kvm_fd.raw(), KVM_CHECK_EXTENSION, c_ulong::from(cap)) };
+        if rc < 0 {
+            return Err(kvm_backend_err!("KVM_CHECK_EXTENSION"));
+        }
+        Ok(rc)
+    }
 }
 
 impl Hypervisor for KvmHypervisor {
@@ -434,10 +496,11 @@ impl Hypervisor for KvmHypervisor {
     }
 
     fn create_vm(&self) -> HvResult<Self::Vm> {
+        // Kernel expects 3rd arg: machine type `0` (`c_ulong`).
         // SAFETY: `self.kvm_fd` is open and `KVM_CREATE_VM` accepts machine type `0`.
         let raw_fd = unsafe { ioctl(self.kvm_fd.raw(), KVM_CREATE_VM, 0 as c_ulong) };
         let Some(vm_fd) = KvmFd::from_raw(raw_fd) else {
-            return Err(last_backend_err("KVM_CREATE_VM"));
+            return Err(kvm_backend_err!("KVM_CREATE_VM"));
         };
 
         Ok(KvmVm {
@@ -475,8 +538,10 @@ impl Drop for KvmVmInner {
                 memory_size: 0,
                 userspace_addr: 0,
             };
-            // SAFETY: `self.vm_fd` is open and `&req` is initialized on the stack.
-            let _ = unsafe { ioctl(self.vm_fd.raw(), KVM_SET_USER_MEMORY_REGION, &req) };
+            let req_ptr: *const KvmUserspaceMemoryRegion = &req;
+            // Kernel expects 3rd arg: `*const KvmUserspaceMemoryRegion` (32-byte unmap struct).
+            // SAFETY: `self.vm_fd` is open and `req_ptr` is initialized on the stack.
+            let _ = unsafe { ioctl(self.vm_fd.raw(), KVM_SET_USER_MEMORY_REGION, req_ptr) };
         }
         self.vm_fd.close_now();
         self.slots.clear();
@@ -536,11 +601,13 @@ impl VirtualMachine for KvmVm {
             memory_size: size_u64,
             userspace_addr,
         };
-        // SAFETY: `guard.vm_fd` is open, `&req` is initialized, and `backing` stays retained in
+        let req_ptr: *const KvmUserspaceMemoryRegion = &req;
+        // Kernel expects 3rd arg: `*const KvmUserspaceMemoryRegion` (32-byte initialized struct).
+        // SAFETY: `guard.vm_fd` is open, `req_ptr` is initialized, and `backing` stays retained in
         // `guard.slots` until KVM unmaps the slot or `KvmVmInner` drops.
-        let rc = unsafe { ioctl(guard.vm_fd.raw(), KVM_SET_USER_MEMORY_REGION, &req) };
+        let rc = unsafe { ioctl(guard.vm_fd.raw(), KVM_SET_USER_MEMORY_REGION, req_ptr) };
         if rc < 0 {
-            return Err(last_backend_err("KVM_SET_USER_MEMORY_REGION(map)"));
+            return Err(kvm_backend_err!("KVM_SET_USER_MEMORY_REGION"));
         }
 
         guard.slots.insert(
@@ -566,10 +633,12 @@ impl VirtualMachine for KvmVm {
             memory_size: 0,
             userspace_addr: 0,
         };
-        // SAFETY: `guard.vm_fd` is open and `&req` is initialized to zero memory_size.
-        let rc = unsafe { ioctl(guard.vm_fd.raw(), KVM_SET_USER_MEMORY_REGION, &req) };
+        let req_ptr: *const KvmUserspaceMemoryRegion = &req;
+        // Kernel expects 3rd arg: `*const KvmUserspaceMemoryRegion` (`memory_size = 0` unmaps).
+        // SAFETY: `guard.vm_fd` is open and `req_ptr` is initialized with zero memory_size.
+        let rc = unsafe { ioctl(guard.vm_fd.raw(), KVM_SET_USER_MEMORY_REGION, req_ptr) };
         if rc < 0 {
-            return Err(last_backend_err("KVM_SET_USER_MEMORY_REGION(unmap)"));
+            return Err(kvm_backend_err!("KVM_SET_USER_MEMORY_REGION"));
         }
 
         guard.slots.remove(&slot);
@@ -582,10 +651,11 @@ impl VirtualMachine for KvmVm {
             return Err(HvError::VcpuAlreadyExists(id));
         }
 
-        // SAFETY: `guard.vm_fd` is an open KVM VM descriptor and `KVM_CREATE_VCPU` accepts a `u32` ID.
+        // Kernel expects 3rd arg: vCPU slot/index (`c_ulong`).
+        // SAFETY: `guard.vm_fd` is open and `KVM_CREATE_VCPU` accepts a `c_ulong` vCPU ID.
         let raw_vcpu = unsafe { ioctl(guard.vm_fd.raw(), KVM_CREATE_VCPU, c_ulong::from(id)) };
         let Some(vcpu_fd) = KvmFd::from_raw(raw_vcpu) else {
-            return Err(last_backend_err("KVM_CREATE_VCPU"));
+            return Err(kvm_backend_err!("KVM_CREATE_VCPU"));
         };
 
         let mmap_len = guard.vcpu_mmap_size;
@@ -601,7 +671,7 @@ impl VirtualMachine for KvmVm {
             )
         };
         if (mapped as isize) == -1 {
-            return Err(last_backend_err("mmap(kvm_run)"));
+            return Err(kvm_backend_err!("mmap(kvm_run)"));
         }
 
         guard.vcpu_ids.insert(id);
@@ -655,6 +725,7 @@ impl Vcpu for KvmVcpu {
         self.pending_read = None;
 
         loop {
+            // Kernel expects 3rd arg: `0` (`c_ulong`).
             // SAFETY: `self.vcpu_fd` is open and `self.kvm_run` stays validly mapped across `KVM_RUN`.
             let rc = unsafe { ioctl(self.vcpu_fd.raw(), KVM_RUN, 0 as c_ulong) };
             if rc == 0 {
@@ -664,10 +735,8 @@ impl Vcpu for KvmVcpu {
             if err.kind() == io::ErrorKind::Interrupted {
                 continue;
             }
-            return Err(HvError::BackendFailure {
-                code: err.raw_os_error().unwrap_or(-1),
-                context: "KVM_RUN",
-            });
+            let code = err.raw_os_error().unwrap_or(-1);
+            return Err(kvm_backend_err!("KVM_RUN", code));
         }
 
         // SAFETY: Kernel `KVM_RUN` completed cleanly and populated `self.kvm_run`.
@@ -773,20 +842,24 @@ impl Vcpu for KvmVcpu {
 
     fn get_regs(&self) -> HvResult<StandardRegs> {
         let mut raw = KvmRegs::default();
-        // SAFETY: `self.vcpu_fd` is open and `&mut raw` is writable storage for `KVM_GET_REGS`.
-        let rc = unsafe { ioctl(self.vcpu_fd.raw(), KVM_GET_REGS, &mut raw) };
+        let regs_ptr: *mut KvmRegs = &mut raw;
+        // Kernel expects 3rd arg: `*mut KvmRegs` (144-byte writable output struct).
+        // SAFETY: `self.vcpu_fd` is open and `regs_ptr` is writable stack storage for `KVM_GET_REGS`.
+        let rc = unsafe { ioctl(self.vcpu_fd.raw(), KVM_GET_REGS, regs_ptr) };
         if rc < 0 {
-            return Err(last_backend_err("KVM_GET_REGS"));
+            return Err(kvm_backend_err!("KVM_GET_REGS"));
         }
         Ok(StandardRegs::from(raw))
     }
 
     fn set_regs(&mut self, regs: &StandardRegs) -> HvResult<()> {
         let raw = KvmRegs::from(regs);
-        // SAFETY: `self.vcpu_fd` is open and `&raw` is valid storage for `KVM_SET_REGS`.
-        let rc = unsafe { ioctl(self.vcpu_fd.raw(), KVM_SET_REGS, &raw) };
+        let regs_ptr: *const KvmRegs = &raw;
+        // Kernel expects 3rd arg: `*const KvmRegs` (144-byte initialized input struct).
+        // SAFETY: `self.vcpu_fd` is open and `regs_ptr` is initialized stack storage for `KVM_SET_REGS`.
+        let rc = unsafe { ioctl(self.vcpu_fd.raw(), KVM_SET_REGS, regs_ptr) };
         if rc < 0 {
-            return Err(last_backend_err("KVM_SET_REGS"));
+            return Err(kvm_backend_err!("KVM_SET_REGS"));
         }
 
         if let Some(pending) = self.pending_read.take() {
@@ -820,20 +893,24 @@ impl Vcpu for KvmVcpu {
 
     fn get_sregs(&self) -> HvResult<SpecialRegs> {
         let mut raw = KvmSregs::default();
-        // SAFETY: `self.vcpu_fd` is open and `&mut raw` is writable storage for `KVM_GET_SREGS`.
-        let rc = unsafe { ioctl(self.vcpu_fd.raw(), KVM_GET_SREGS, &mut raw) };
+        let sregs_ptr: *mut KvmSregs = &mut raw;
+        // Kernel expects 3rd arg: `*mut KvmSregs` (312-byte writable output struct).
+        // SAFETY: `self.vcpu_fd` is open and `sregs_ptr` is writable storage for `KVM_GET_SREGS`.
+        let rc = unsafe { ioctl(self.vcpu_fd.raw(), KVM_GET_SREGS, sregs_ptr) };
         if rc < 0 {
-            return Err(last_backend_err("KVM_GET_SREGS"));
+            return Err(kvm_backend_err!("KVM_GET_SREGS"));
         }
         Ok(SpecialRegs::from(raw))
     }
 
     fn set_sregs(&mut self, sregs: &SpecialRegs) -> HvResult<()> {
         let mut raw = KvmSregs::default();
+        let sregs_get_ptr: *mut KvmSregs = &mut raw;
+        // Kernel expects 3rd arg: `*mut KvmSregs` (312-byte writable output struct).
         // SAFETY: Preserve KVM-managed `apic_base` and `interrupt_bitmap` fields before updating.
-        let get_rc = unsafe { ioctl(self.vcpu_fd.raw(), KVM_GET_SREGS, &mut raw) };
+        let get_rc = unsafe { ioctl(self.vcpu_fd.raw(), KVM_GET_SREGS, sregs_get_ptr) };
         if get_rc < 0 {
-            return Err(last_backend_err("KVM_GET_SREGS(before set_sregs)"));
+            return Err(kvm_backend_err!("KVM_GET_SREGS"));
         }
 
         raw.cs = KvmSegment::from(&sregs.cs);
@@ -853,10 +930,12 @@ impl Vcpu for KvmVcpu {
         raw.cr8 = sregs.cr8;
         raw.efer = sregs.efer;
 
-        // SAFETY: `self.vcpu_fd` is open and `&raw` is initialized for `KVM_SET_SREGS`.
-        let rc = unsafe { ioctl(self.vcpu_fd.raw(), KVM_SET_SREGS, &raw) };
+        let sregs_set_ptr: *const KvmSregs = &raw;
+        // Kernel expects 3rd arg: `*const KvmSregs` (312-byte initialized input struct).
+        // SAFETY: `self.vcpu_fd` is open and `sregs_set_ptr` is initialized for `KVM_SET_SREGS`.
+        let rc = unsafe { ioctl(self.vcpu_fd.raw(), KVM_SET_SREGS, sregs_set_ptr) };
         if rc < 0 {
-            return Err(last_backend_err("KVM_SET_SREGS"));
+            return Err(kvm_backend_err!("KVM_SET_SREGS"));
         }
         Ok(())
     }
@@ -882,6 +961,8 @@ mod tests {
 
         assert_eq!(KVM_GET_API_VERSION, 0x0000_AE00);
         assert_eq!(KVM_CREATE_VM, 0x0000_AE01);
+        assert_eq!(KVM_CHECK_EXTENSION, 0x0000_AE03);
+        assert_eq!(KVM_CAP_USER_MEMORY, 3);
         assert_eq!(KVM_GET_VCPU_MMAP_SIZE, 0x0000_AE04);
         assert_eq!(KVM_CREATE_VCPU, 0x0000_AE41);
         assert_eq!(KVM_SET_USER_MEMORY_REGION, 0x4020_AE46);
@@ -890,5 +971,23 @@ mod tests {
         assert_eq!(KVM_SET_REGS, 0x4090_AE82);
         assert_eq!(KVM_GET_SREGS, 0x8138_AE83);
         assert_eq!(KVM_SET_SREGS, 0x4138_AE84);
+    }
+
+    #[test]
+    fn backend_failure_includes_errno_name_and_ioctl() {
+        assert_eq!(
+            kvm_backend_err!("KVM_GET_API_VERSION", 22),
+            HvError::BackendFailure {
+                code: 22,
+                context: "EINVAL in KVM_GET_API_VERSION",
+            }
+        );
+        assert_eq!(
+            kvm_backend_err!("open(/dev/kvm)", 13),
+            HvError::BackendFailure {
+                code: 13,
+                context: "EACCES in open(/dev/kvm)",
+            }
+        );
     }
 }

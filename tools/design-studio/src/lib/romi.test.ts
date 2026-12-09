@@ -383,6 +383,14 @@ test('crates/romi-hv adds zero unapproved crates, forbids unsafe outside kvm/whp
   const kvmRs = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/src/kvm.rs'), 'utf8');
   assert.equal(kvmRs.match(/STUB\(romi\):[a-z0-9-]+/g), null, 'kvm.rs should have zero STUB(romi) markers after M0-09 implementation');
   assert.ok(kvmRs.includes('SAFETY:'), 'kvm.rs must document every unsafe block with a SAFETY comment');
+  assert.ok(kvmRs.includes('KVM_CHECK_EXTENSION'), 'kvm.rs must audit and support KVM_CHECK_EXTENSION');
+  assert.ok(kvmRs.includes('UnsupportedApiVersion'), 'kvm.rs must return typed UnsupportedApiVersion');
+  assert.ok(kvmRs.includes('EINVAL in '), 'kvm.rs BackendFailure must format errno name and failing ioctl');
+  assert.equal(
+    /ioctl\([^,]+,\s*KVM_GET_API_VERSION\s*\)/.test(kvmRs),
+    false,
+    'KVM_GET_API_VERSION must never omit the third ioctl argument'
+  );
 
   const kvmGuestTest = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/tests/kvm_guest.rs'), 'utf8');
   assert.ok(
@@ -413,7 +421,7 @@ test('crates/romi-hv adds zero unapproved crates, forbids unsafe outside kvm/whp
   const m10 = STATUS_ITEMS.find((i) => i.id === 'M0-10');
   assert.equal(m06?.status, 'In progress');
   assert.equal(m08?.status, 'Done (tested)');
-  assert.equal(m09?.status, 'Blocked');
+  assert.equal(m09?.status, 'In progress');
   assert.equal(m10?.status, 'Blocked');
 });
 

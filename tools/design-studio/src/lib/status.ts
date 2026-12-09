@@ -236,9 +236,9 @@ export const STATUS_ITEMS: StatusItem[] = [
     milestone: 'M0',
     area: 'Hypervisor Linux',
     title: 'KVM backend running tiny real-mode guest writing "OK\\n" to COM1 (0x3F8)',
-    status: 'Blocked',
+    status: 'In progress',
     acceptanceTest: 'Hardware test boots payload on /dev/kvm in CI and captures exact bytes b"OK\\n" + VmExit::Hlt.',
-    notes: 'Implemented in crates/romi-hv/src/kvm.rs (interim zero-crate FFI); stays Blocked until ubuntu-24.04 CI log proves /dev/kvm guest test actually ran and passed, and ADR-0008 choice (libc vs rust-vmm) is confirmed.',
+    notes: 'Implemented in crates/romi-hv/src/kvm.rs (interim zero-crate FFI); ioctl audit fixed after ubuntu-24.04 udev /dev/kvm access succeeded. Stays In progress until CI log proves kvm_real_mode_guest_prints_ok_and_halts passed.',
   },
   {
     id: 'M0-10',
