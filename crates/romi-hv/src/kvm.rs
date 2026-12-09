@@ -499,19 +499,19 @@ impl VirtualMachine for KvmVm {
         backing: HostMemory,
         perms: MemoryPermissions,
     ) -> HvResult<()> {
-        if guest_addr % PAGE_SIZE as u64 != 0 {
+        if !guest_addr.is_multiple_of(PAGE_SIZE as u64) {
             return Err(HvError::InvalidMemoryMapping(
                 "guest_addr must be 4096-byte page aligned for KVM",
             ));
         }
         let size = backing.len();
-        if size == 0 || size % PAGE_SIZE != 0 {
+        if size == 0 || !size.is_multiple_of(PAGE_SIZE) {
             return Err(HvError::InvalidMemoryMapping(
                 "KVM memory size must be a non-zero multiple of 4096 bytes",
             ));
         }
         let userspace_addr = backing.as_kvm_userspace_addr();
-        if userspace_addr % PAGE_SIZE as u64 != 0 {
+        if !userspace_addr.is_multiple_of(PAGE_SIZE as u64) {
             return Err(HvError::InvalidMemoryMapping(
                 "host backing pointer must be 4096-byte aligned for KVM",
             ));
