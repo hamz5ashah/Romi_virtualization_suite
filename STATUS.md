@@ -28,7 +28,7 @@
 | `M0-06` | Wireframes | 8 standalone annotated SVG wireframes + interactive review studio | **In progress** | `docs/design/wireframes/01-main-window.svg` .. `08-about-developer.svg` exported and XML-validated; remains **In progress** until Syed Hamza Ali Shah explicitly approves all 8 wireframes |
 | `M0-07` | Supply Chain | Dependency policy, `cargo-deny` rules, `package-lock.json`, `rust-toolchain.toml` (`1.100.1`), SHA-pinned CI (`ubuntu-24.04` & `windows-2025`), `format.yml`, `virt-probe.yml` | **Done (tested)** | Verified in **CI run #5 (commit `25b3d49`)** via `.github/workflows/ci.yml`: `cargo-deny`, `cargo-audit`, and CycloneDX SBOM all passed |
 | `M0-08` | Hypervisor Core | Cargo workspace & `crates/romi-hv` (`Hypervisor` trait, typed `VmExit`s, `#![forbid(unsafe_code)]` outside backends, conformance suite + `#[cfg(test)]` mock) | **Done (tested)** | Green on both `ubuntu-24.04` and `windows-2025` in **CI run #5 (commit `25b3d49`)** via `.github/workflows/ci.yml`. **The `#[cfg(test)]` in-memory mock is NOT a hypervisor backend.** |
-| `M0-09` | Hypervisor Linux | KVM backend booting tiny real-mode guest writing `"OK\n"` to COM1 (`0x3F8`) | **In progress** | Implemented in `crates/romi-hv/src/kvm.rs` (zero-crate interim FFI) with guest test in `crates/romi-hv/tests/kvm_guest.rs`. **Stays In progress until a CI log shows the KVM guest test actually ran and passed** (skipped = not passed), and owner confirms `ADR-0008` (`libc` vs `rust-vmm`). |
+| `M0-09` | Hypervisor Linux | KVM backend booting tiny real-mode guest writing `"OK\n"` to COM1 (`0x3F8`) | **Blocked** | Implemented in `crates/romi-hv/src/kvm.rs` (zero-crate interim FFI) with guest test in `crates/romi-hv/tests/kvm_guest.rs`. **Remains Blocked (no usable `/dev/kvm` on the hosted runner yet; skipped test never counts as passed).** Done only when a CI log shows the guest test actually ran and passed. |
 | `M0-10` | Hypervisor Windows | WHP backend running identical serial-port conformance guest on Windows 10/11 | **Blocked** | Blocked until owner pastes Windows `virt-probe.yml` probe result (`windows-2025`) and approves `ADR-0008`. The `#[cfg(test)]` in-memory mock is NOT a hypervisor backend. |
 
 ---
@@ -36,7 +36,7 @@
 ## CI Runs Ledger
 
 - `M0-07` & `M0-08` (`.github/workflows/ci.yml` on `ubuntu-24.04` & `windows-2025`): **Green — CI run #5 (commit `25b3d49`)** (`cargo fmt --check`, `cargo clippy -D warnings`, `cargo build`, `cargo test --workspace`, `cargo-deny`, `cargo-audit`, and CycloneDX SBOM passed on both OSes).
-- `M0-09` (`/dev/kvm` real-mode `"OK\n"` guest test via `ci.yml` on `ubuntu-24.04`): _Pending next CI push with `/dev/kvm` presence check_.
+- `M0-09` (`/dev/kvm` real-mode `"OK\n"` guest test via `ci.yml` on `ubuntu-24.04`): **SKIPPED** (`/dev/kvm does not exist or is not rw` on hosted runner — `M0-09` remains **Blocked**; diagnostic + udev permission probe added).
 - Virtualization host probe (`virt-probe.yml`): _Pending manual `workflow_dispatch` & pasted results_
 
 ---
