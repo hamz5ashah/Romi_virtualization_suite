@@ -94,7 +94,8 @@ impl Backing {
                     let page_idx = cur / PAGE_SIZE;
                     let page_off = cur % PAGE_SIZE;
                     let take = remaining.len().min(PAGE_SIZE - page_off);
-                    pages[page_idx].0[page_off..page_off + take].copy_from_slice(&remaining[..take]);
+                    pages[page_idx].0[page_off..page_off + take]
+                        .copy_from_slice(&remaining[..take]);
                     remaining = &remaining[take..];
                     cur += take;
                 }

@@ -5,8 +5,8 @@
 #[test]
 fn kvm_real_mode_guest_prints_ok_and_halts() {
     use romi_hv::{
-        HostMemory, Hypervisor, IoDirection, KvmHypervisor, MemoryPermissions, StandardRegs,
-        Vcpu, VirtualMachine, VmExit,
+        HostMemory, Hypervisor, IoDirection, KvmHypervisor, MemoryPermissions, StandardRegs, Vcpu,
+        VirtualMachine, VmExit,
     };
 
     const COM1_DATA: u16 = 0x03F8;
