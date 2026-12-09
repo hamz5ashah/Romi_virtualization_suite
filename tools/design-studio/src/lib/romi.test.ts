@@ -173,13 +173,25 @@ test('countApprovedWireframes tracks pending, approved, and revision states beha
   );
 });
 
-test('repository artifacts exist on disk: ADRs 0001-0007, threat model, CI, deny.toml, and 8 standalone SVG wireframes', () => {
+test('repository artifacts exist on disk: ADRs 0001-0008, threat model, CI, virt-probe, deny.toml, romi-hv crate, and 8 standalone SVG wireframes', () => {
   const requiredFiles = [
     'CHARTER.md',
     'STATUS.md',
     'FEATURES.md',
     'SECURITY.md',
     'about.toml',
+    'Cargo.toml',
+    'crates/romi-hv/Cargo.toml',
+    'crates/romi-hv/src/lib.rs',
+    'crates/romi-hv/src/error.rs',
+    'crates/romi-hv/src/memory.rs',
+    'crates/romi-hv/src/regs.rs',
+    'crates/romi-hv/src/traits.rs',
+    'crates/romi-hv/src/conformance.rs',
+    'crates/romi-hv/src/mock.rs',
+    'crates/romi-hv/src/kvm.rs',
+    'crates/romi-hv/src/whp.rs',
+    'crates/romi-hv/tests/public_api.rs',
     'docs/third-party.md',
     'docs/threat-model/v1.md',
     'docs/design/tokens.json',
@@ -191,8 +203,10 @@ test('repository artifacts exist on disk: ADRs 0001-0007, threat model, CI, deny
     'docs/adr/ADR-0005-qt6-ui-boundary-and-wireframe-gate.md',
     'docs/adr/ADR-0006-third-party-dependencies-and-sbom.md',
     'docs/adr/ADR-0007-windows-lazy-memory-restore.md',
+    'docs/adr/ADR-0008-kvm-whp-ffi-strategy.md',
     'tools/deny.toml',
     '.github/workflows/ci.yml',
+    '.github/workflows/virt-probe.yml',
     'docs/design/wireframes/01-main-window.svg',
     'docs/design/wireframes/02-vm-console.svg',
     'docs/design/wireframes/03-vm-settings.svg',
@@ -248,7 +262,7 @@ test('simplified small-size heart (16/24/32 px) omits inner vessel lines, uses t
   assert.ok(aboutWireframe.includes('data-heart-tier="small"'), 'About wireframe must embed the simplified small-size heart');
 });
 
-test('GitHub Actions workflow pins every uses: entry to a 40-char commit SHA and dev script binds localhost', () => {
+test('CI workflow pins every uses: entry to a 40-char commit SHA, tests ubuntu-24.04 & windows-2025, and virt-probe.yml uses zero third-party actions', () => {
   const ci = fs.readFileSync(path.join(repoRoot, '.github/workflows/ci.yml'), 'utf8');
   const usesLines = ci
     .split(/\r?\n/)
@@ -264,10 +278,79 @@ test('GitHub Actions workflow pins every uses: entry to a 40-char commit SHA and
     );
   }
 
+  for (const requiredStep of [
+    'ubuntu-24.04',
+    'windows-2025',
+    'cargo fmt --all -- --check',
+    'cargo clippy --workspace --all-targets -- -D warnings',
+    'cargo build --workspace --all-targets',
+    'cargo test --workspace',
+    'cargo-deny-action',
+    'rustsec/audit-check',
+  ]) {
+    assert.ok(ci.includes(requiredStep), `Expected ci.yml to include "${requiredStep}"`);
+  }
+
+  const virtProbe = fs.readFileSync(path.join(repoRoot, '.github/workflows/virt-probe.yml'), 'utf8');
+  const probeUses = virtProbe
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith('uses:') || l.startsWith('- uses:'));
+  assert.deepEqual(probeUses, [], 'virt-probe.yml must use run steps only with zero third-party actions');
+  assert.ok(virtProbe.includes('workflow_dispatch'), 'virt-probe.yml must use workflow_dispatch');
+  assert.ok(virtProbe.includes('/dev/kvm') && virtProbe.includes('vmx|svm'), 'virt-probe.yml must probe KVM and CPU flags on Linux');
+  assert.ok(virtProbe.includes('HypervisorPlatform') && virtProbe.includes('VirtualizationFirmwareEnabled'), 'virt-probe.yml must probe WHP and firmware virt on Windows');
+
   const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
     scripts: Record<string, string>;
   };
   assert.ok(pkg.scripts.dev.includes('--host=localhost'), `Expected dev script to bind --host=localhost, got: ${pkg.scripts.dev}`);
+});
+
+test('crates/romi-hv adds zero unapproved crates, forbids unsafe outside kvm/whp, gates mock under #[cfg(test)], and lists every STUB(romi) in STATUS.md', async () => {
+  const hvCargo = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/Cargo.toml'), 'utf8');
+  const depsSection = hvCargo.split('[dependencies]')[1] ?? '';
+  assert.equal(depsSection.trim(), '', 'crates/romi-hv/Cargo.toml must not declare external crates until ADR-0008 approval');
+
+  const forbidModules = [
+    'crates/romi-hv/src/error.rs',
+    'crates/romi-hv/src/memory.rs',
+    'crates/romi-hv/src/regs.rs',
+    'crates/romi-hv/src/traits.rs',
+    'crates/romi-hv/src/conformance.rs',
+    'crates/romi-hv/src/mock.rs',
+    'crates/romi-hv/tests/public_api.rs',
+  ];
+  for (const rel of forbidModules) {
+    const src = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+    assert.ok(src.includes('#![forbid(unsafe_code)]'), `${rel} must enforce #![forbid(unsafe_code)]`);
+  }
+
+  const libRs = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/src/lib.rs'), 'utf8');
+  assert.match(libRs, /#\[cfg\(test\)\]\s*mod mock;/, 'Mock module must remain strictly gated behind #[cfg(test)]');
+  assert.match(libRs, /#\[cfg\(target_os = "linux"\)\]\s*pub mod kvm;/);
+  assert.match(libRs, /#\[cfg\(target_os = "windows"\)\]\s*pub mod whp;/);
+
+  const statusMd = fs.readFileSync(path.join(repoRoot, 'STATUS.md'), 'utf8');
+  const { STATUS_ITEMS, STUB_LEDGER } = await import('./status');
+  const ledgerMarkers = new Set(STUB_LEDGER.map((s) => s.marker));
+
+  for (const backend of ['crates/romi-hv/src/kvm.rs', 'crates/romi-hv/src/whp.rs']) {
+    const src = fs.readFileSync(path.join(repoRoot, backend), 'utf8');
+    const matches = src.match(/STUB\(romi\):[a-z0-9-]+/g) ?? [];
+    assert.ok(matches.length > 0, `Expected STUB(romi) markers in ${backend}`);
+    for (const marker of new Set(matches)) {
+      assert.ok(statusMd.includes(marker), `${marker} from ${backend} must be listed in STATUS.md`);
+      assert.ok(ledgerMarkers.has(marker), `${marker} from ${backend} must be listed in status.ts STUB_LEDGER`);
+    }
+  }
+
+  const m08 = STATUS_ITEMS.find((i) => i.id === 'M0-08');
+  const m09 = STATUS_ITEMS.find((i) => i.id === 'M0-09');
+  const m10 = STATUS_ITEMS.find((i) => i.id === 'M0-10');
+  assert.equal(m08?.status, 'In progress');
+  assert.equal(m09?.status, 'Blocked');
+  assert.equal(m10?.status, 'Blocked');
 });
 
 test('zero hardcoded hex colors remain in design-studio components and views', () => {

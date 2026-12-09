@@ -179,6 +179,26 @@ export const M0_ADRS: AdrEntry[] = [
       '5-step native Windows 11 + WHP prototype plan in crates/romi-bench: Test 1 first checks whether WHvMapGpaRange pins or commits file-backed pages at map time (pass/disqualify gate for Option 1), followed by FILE_MAP_COPY CoW sharing, WHvMapGpaRange churn microbench, 32 MiB hot-set pre-map + hydration, and the < 1 s / < 2 s Section 8 gate.',
     ],
   },
+  {
+    id: 'ADR-0008',
+    file: 'docs/adr/ADR-0008-kvm-whp-ffi-strategy.md',
+    title: 'KVM (raw ioctls via libc vs rust-vmm) & WHP (windows-sys) FFI strategy',
+    status: 'Proposed (M0)',
+    area: 'Hypervisor FFI / M0-08',
+    context:
+      'crates/romi-hv requires OS bindings to /dev/kvm on Linux and WinHvPlatform.dll on Windows while adhering strictly to docs/third-party.md and isolating unsafe blocks strictly inside kvm.rs and whp.rs.',
+    decision:
+      'Propose raw KVM ioctls via minimal libc (rejecting broader rust-vmm crates for M0-M1) and Microsoft-maintained windows-sys (Win32_Foundation + Win32_System_Hypervisor only). Neither crate is added to Cargo.toml until Syed Hamza Ali Shah approves ADR-0008 after virt-probe.yml results.',
+    alternatives: [
+      'rust-vmm crates (kvm-ioctls / kvm-bindings): pulls larger transitive dependency graph for simple M0 ioctls.',
+      'Zero-crate hand-written C extern declarations: avoids all crates but risks ABI/struct drift across musl/Windows headers.',
+    ],
+    securityImpact:
+      'Keeps #![forbid(unsafe_code)] on all non-backend modules; requires explicit // SAFETY comments inside kvm.rs and whp.rs.',
+    consequences: [
+      'M0-08 ships crates/romi-hv with zero external crates, full conformance suite + #[cfg(test)] mock, and STUB(romi) markers until ADR-0008 is approved.',
+    ],
+  },
 ];
 
 export const THREAT_SURFACES: ThreatSurfaceRow[] = [
@@ -291,22 +311,26 @@ export const HARDEST_PROBLEMS: HardestProblem[] = [
 ];
 
 export const REPO_LAYOUT = `romi/
+├── Cargo.toml                 # Rust workspace manifest (M0-08 In progress)
 ├── CHARTER.md                 # Verbatim project charter (Written)
 ├── STATUS.md                  # Honest status ledger & STUB(romi) list (Written)
 ├── FEATURES.md                # Milestone feature matrix M0–M10 (Written)
 ├── SECURITY.md                # Threat posture & coordinated disclosure (Written)
 ├── about.toml                 # Empty optional developer metadata (Written)
-├── .github/workflows/ci.yml   # Design studio, cargo-deny, cargo-audit, SBOM CI (In progress)
-├── crates/                    # Rust workspace (Blocked in gVisor sandbox: no rustc/cargo)
+├── .github/workflows/
+│   ├── ci.yml                 # Design studio, ubuntu-24.04/windows-2025 Rust CI, deny, audit, SBOM
+│   └── virt-probe.yml         # Manual workflow_dispatch KVM / WHP probe (zero third-party actions)
+├── crates/
+│   └── romi-hv/               # Unified Hypervisor trait + test-only mock + kvm/whp stubs
 ├── ui/                        # Qt 6 Widgets C++17 shell (Held at M0-06 wireframe gate)
 ├── guest/                     # Windows drivers/agent & Linux packages (Planned M4/M7)
 ├── docs/
-│   ├── adr/                   # ADR-0001 through ADR-0007 (Written)
+│   ├── adr/                   # ADR-0001 through ADR-0008 (Written / Proposed)
 │   ├── threat-model/v1.md     # Threat Model v1 (Written)
 │   ├── design/
 │   │   ├── tokens.json        # Single source of truth for CSS/TS tokens (Done/tested)
 │   │   ├── component-inventory.md
-│   │   ├── brand/             # 4 standalone Romi heart SVGs (Done/tested)
+│   │   ├── brand/             # 8 standalone Romi heart SVGs (detailed + small)
 │   │   └── wireframes/        # 8 standalone annotated SVG wireframes (In progress: gate)
 │   └── third-party.md         # Pre-approved exceptions & SBOM policy (Written)
 └── tools/

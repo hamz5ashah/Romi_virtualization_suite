@@ -1,0 +1,9 @@
+[package]
+name = "romi-hv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Unified hypervisor abstraction trait over Linux KVM and Windows WHP for Romi"
+
+[dependencies]

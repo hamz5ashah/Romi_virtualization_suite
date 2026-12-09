@@ -20,7 +20,7 @@ export function ArchitectureView({ theme }: ArchitectureViewProps) {
     <div className="h-full overflow-y-auto p-4 space-y-5">
       <div className="pb-2 border-b" style={{ borderColor: 'var(--romi-border)' }}>
         <h2 className="text-[14px] font-semibold" style={{ color: 'var(--romi-text-primary)' }}>
-          Architecture, ADRs (0001–0007) & Repository Plan
+          Architecture, ADRs (0001–0008) & Repository Plan
         </h2>
         <p className="text-[12px] mt-0.5" style={{ color: 'var(--romi-text-secondary)' }}>
           Multi-process isolation boundary, real ADR files in docs/adr/, top three technical risks, and honest native execution handoff.
@@ -118,7 +118,7 @@ export function ArchitectureView({ theme }: ArchitectureViewProps) {
             className="px-3 py-2 border-b text-[12.5px] font-semibold"
             style={{ borderColor: 'var(--romi-border)', color: 'var(--romi-text-primary)' }}
           >
-            2. Architecture Decision Records (docs/adr/ADR-0001..0007.md)
+            2. Architecture Decision Records (docs/adr/ADR-0001..0008.md)
           </div>
           {M0_ADRS.map((adr) => {
             const active = adr.id === selectedAdr.id;

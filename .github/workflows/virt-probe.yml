@@ -1,0 +1,51 @@
+name: Virtualization Host Probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe-ubuntu:
+    name: Probe KVM & CPU flags (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check /dev/kvm and count vmx/svm flags in /proc/cpuinfo
+        run: |
+          set -euo pipefail
+          echo "=== Runner Kernel & Architecture ==="
+          uname -a
+          echo "=== /dev/kvm device node ==="
+          if ls -l /dev/kvm; then
+            test -r /dev/kvm && echo "/dev/kvm readable: yes" || echo "/dev/kvm readable: no"
+            test -w /dev/kvm && echo "/dev/kvm writable: yes" || echo "/dev/kvm writable: no"
+          else
+            echo "/dev/kvm does not exist on this runner"
+          fi
+          echo "=== vmx / svm flag count in /proc/cpuinfo ==="
+          grep -Eo '\b(vmx|svm)\b' /proc/cpuinfo | sort | uniq -c || echo "vmx/svm count: 0"
+
+  probe-windows:
+    name: Probe HypervisorPlatform & Firmware Virt (windows-2025)
+    runs-on: windows-2025
+    steps:
+      - name: Check HypervisorPlatform feature and VirtualizationFirmwareEnabled
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Write-Output "=== Runner OS ==="
+          [System.Environment]::OSVersion | Format-List
+          Write-Output "=== HypervisorPlatform Feature State ==="
+          Get-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform |
+            Select-Object FeatureName, State, RestartNeeded |
+            Format-List
+          Write-Output "=== VirtualizationFirmwareEnabled & HypervisorPresent ==="
+          Get-CimInstance Win32_ComputerSystem |
+            Select-Object Manufacturer, Model, HypervisorPresent |
+            Format-List
+          Get-CimInstance Win32_Processor |
+            Select-Object Name, NumberOfCores, NumberOfLogicalProcessors, VirtualizationFirmwareEnabled, SecondLevelAddressTranslationExtensions |
+            Format-List
+          Write-Output "=== WinHvPlatform.dll Present ==="
+          Test-Path "$env:WINDIR\System32\WinHvPlatform.dll"

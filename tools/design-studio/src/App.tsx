@@ -248,10 +248,11 @@ export default function App() {
             style={{ borderColor: 'var(--romi-border)', backgroundColor: 'var(--romi-bg-subtle)', color: 'var(--romi-text-secondary)' }}
           >
             <div className="font-semibold" style={{ color: 'var(--romi-text-primary)' }}>
-              Option A Handoff Status
+              Option A / CI Handoff Status
             </div>
             <div>M0-06 Wireframes: In progress (awaiting sign-off)</div>
-            <div>M0-08 Rust/KVM/WHP: Blocked in gVisor; ready natively</div>
+            <div>M0-08 romi-hv: In progress (CI green pending)</div>
+            <div>M0-09/10 KVM &amp; WHP: Blocked (awaiting virt-probe)</div>
           </div>
         </nav>
 
