@@ -55,7 +55,7 @@ export function StatusView() {
             Honest Progress Ledger (STATUS.md & FEATURES.md)
           </h2>
           <p className="text-[12px] mt-0.5" style={{ color: 'var(--romi-text-secondary)' }}>
-            Docs are marked Written (never tested). M0-06 stays In progress until wireframe sign-off; M0-07 stays In progress until CI runs natively.
+            Docs are Written (never tested). M0-06 stays In progress until wireframe sign-off; M0-08 passed CI run #5 (25b3d49); M0-09/10 remain Blocked.
           </p>
         </div>
 

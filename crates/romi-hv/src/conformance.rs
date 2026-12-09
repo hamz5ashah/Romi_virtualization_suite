@@ -2,39 +2,40 @@
 
 use crate::error::HvError;
 use crate::memory::{HostMemory, MemoryPermissions};
-use crate::regs::{SegmentReg, SpecialRegs, StandardRegs};
+use crate::regs::StandardRegs;
 use crate::traits::{Hypervisor, IoDirection, Vcpu, VirtualMachine, VmExit};
 
 const COM1_DATA: u16 = 0x03F8;
 const COM1_LSR: u16 = 0x03FD;
 
-fn real_mode_sregs() -> SpecialRegs {
-    let flat_seg = SegmentReg {
-        base: 0,
-        limit: 0xFFFF,
-        selector: 0,
-        type_: 0x0B,
-        present: true,
-        dpl: 0,
-        db: false,
-        s: true,
-        l: false,
-        g: false,
-        avl: false,
-    };
-    let mut sregs = SpecialRegs {
-        cs: flat_seg,
-        ds: flat_seg,
-        es: flat_seg,
-        fs: flat_seg,
-        gs: flat_seg,
-        ss: flat_seg,
-        ..SpecialRegs::default()
-    };
+fn configure_real_mode_sregs(vcpu: &mut impl Vcpu) {
+    let mut sregs = vcpu.get_sregs().expect("get initial sregs");
+    for seg in [
+        &mut sregs.cs,
+        &mut sregs.ds,
+        &mut sregs.es,
+        &mut sregs.fs,
+        &mut sregs.gs,
+        &mut sregs.ss,
+    ] {
+        seg.base = 0;
+        seg.limit = 0xFFFF;
+        seg.selector = 0;
+        seg.present = true;
+        seg.dpl = 0;
+        seg.db = false;
+        seg.s = true;
+        seg.l = false;
+        seg.g = false;
+        seg.avl = false;
+    }
+    sregs.cs.type_ = 0x0B;
     sregs.ds.type_ = 0x03;
     sregs.es.type_ = 0x03;
+    sregs.fs.type_ = 0x03;
+    sregs.gs.type_ = 0x03;
     sregs.ss.type_ = 0x03;
-    sregs
+    vcpu.set_sregs(&sregs).expect("set sregs");
 }
 
 /// Runs the shared `romi-hv` conformance suite against any [`Hypervisor`] implementation.
@@ -101,8 +102,8 @@ pub fn assert_register_round_trip<H: Hypervisor>(hv: &H) {
         .expect("set_regs should succeed");
     assert_eq!(vcpu.get_regs().expect("get_regs"), expected_regs);
 
-    let mut expected_sregs = real_mode_sregs();
-    expected_sregs.cr0 = 0x1;
+    let mut expected_sregs = vcpu.get_sregs().expect("get initial sregs");
+    expected_sregs.cr0 |= 0x1;
     expected_sregs.idt.limit = 0x01FF;
     vcpu.set_sregs(&expected_sregs).expect("set_sregs");
     assert_eq!(vcpu.get_sregs().expect("get_sregs"), expected_sregs);
@@ -133,7 +134,7 @@ pub fn assert_serial_com1_pio_and_hlt<H: Hypervisor>(hv: &H) {
     assert_eq!(map0, Ok(()));
 
     let mut vcpu = vm.create_vcpu(0).expect("create vcpu 0");
-    vcpu.set_sregs(&real_mode_sregs()).expect("set sregs");
+    configure_real_mode_sregs(&mut vcpu);
     let init_regs = StandardRegs {
         rip: 0x0000,
         rflags: 0x0002,
@@ -186,7 +187,7 @@ pub fn assert_mmio_and_pio_in_exits<H: Hypervisor>(hv: &H) {
     assert_eq!(map0, Ok(()));
 
     let mut vcpu = vm.create_vcpu(0).expect("create vcpu 0");
-    vcpu.set_sregs(&real_mode_sregs()).expect("set sregs");
+    configure_real_mode_sregs(&mut vcpu);
     let init_regs = StandardRegs {
         rip: 0x0000,
         rflags: 0x0002,

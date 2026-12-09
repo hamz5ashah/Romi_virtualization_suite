@@ -41,14 +41,85 @@ impl Default for MemoryPermissions {
     }
 }
 
+const PAGE_SIZE: usize = 4096;
+
+#[repr(align(4096))]
+#[derive(Debug, Clone, Copy)]
+struct AlignedPage([u8; PAGE_SIZE]);
+
+#[derive(Debug)]
+enum Backing {
+    Pages(Vec<AlignedPage>),
+    Bytes(Vec<u8>),
+}
+
+impl Backing {
+    fn len(&self) -> usize {
+        match self {
+            Self::Pages(pages) => pages.len() * PAGE_SIZE,
+            Self::Bytes(bytes) => bytes.len(),
+        }
+    }
+
+    fn read_at(&self, offset: usize, dst: &mut [u8]) {
+        match self {
+            Self::Bytes(bytes) => {
+                dst.copy_from_slice(&bytes[offset..offset + dst.len()]);
+            }
+            Self::Pages(pages) => {
+                let mut remaining = dst;
+                let mut cur = offset;
+                while !remaining.is_empty() {
+                    let page_idx = cur / PAGE_SIZE;
+                    let page_off = cur % PAGE_SIZE;
+                    let take = remaining.len().min(PAGE_SIZE - page_off);
+                    remaining[..take]
+                        .copy_from_slice(&pages[page_idx].0[page_off..page_off + take]);
+                    remaining = &mut remaining[take..];
+                    cur += take;
+                }
+            }
+        }
+    }
+
+    fn write_at(&mut self, offset: usize, src: &[u8]) {
+        match self {
+            Self::Bytes(bytes) => {
+                bytes[offset..offset + src.len()].copy_from_slice(src);
+            }
+            Self::Pages(pages) => {
+                let mut remaining = src;
+                let mut cur = offset;
+                while !remaining.is_empty() {
+                    let page_idx = cur / PAGE_SIZE;
+                    let page_off = cur % PAGE_SIZE;
+                    let take = remaining.len().min(PAGE_SIZE - page_off);
+                    pages[page_idx].0[page_off..page_off + take].copy_from_slice(&remaining[..take]);
+                    remaining = &remaining[take..];
+                    cur += take;
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn as_userspace_addr(&self) -> u64 {
+        match self {
+            Self::Pages(pages) => pages.as_ptr() as usize as u64,
+            Self::Bytes(bytes) => bytes.as_ptr() as usize as u64,
+        }
+    }
+}
+
 /// Safe, thread-sharable host backing storage for guest physical RAM regions.
 ///
-/// Keeping backing ownership inside `Arc<RwLock<Vec<u8>>>` prevents use-after-free
+/// Keeping backing ownership inside `Arc<RwLock<Backing>>` prevents use-after-free
 /// across `map_memory` / `unmap_memory` boundaries without exposing raw pointers
-/// in `#![forbid(unsafe_code)]` callers.
+/// in `#![forbid(unsafe_code)]` callers. Page-multiple allocations from
+/// [`HostMemory::new_zeroed`] are guaranteed to be 4096-byte aligned.
 #[derive(Debug, Clone)]
 pub struct HostMemory {
-    bytes: Arc<RwLock<Vec<u8>>>,
+    backing: Arc<RwLock<Backing>>,
 }
 
 impl HostMemory {
@@ -59,8 +130,13 @@ impl HostMemory {
                 "memory size must be non-zero",
             ));
         }
+        let backing = if size % PAGE_SIZE == 0 {
+            Backing::Pages(vec![AlignedPage([0_u8; PAGE_SIZE]); size / PAGE_SIZE])
+        } else {
+            Backing::Bytes(vec![0_u8; size])
+        };
         Ok(Self {
-            bytes: Arc::new(RwLock::new(vec![0_u8; size])),
+            backing: Arc::new(RwLock::new(backing)),
         })
     }
 
@@ -72,13 +148,13 @@ impl HostMemory {
             ));
         }
         Ok(Self {
-            bytes: Arc::new(RwLock::new(bytes)),
+            backing: Arc::new(RwLock::new(Backing::Bytes(bytes))),
         })
     }
 
     /// Returns the total byte length of the backing buffer.
     pub fn len(&self) -> usize {
-        self.bytes.read().unwrap_or_else(|e| e.into_inner()).len()
+        self.backing.read().unwrap_or_else(|e| e.into_inner()).len()
     }
 
     /// Returns `true` if the backing buffer has zero length.
@@ -88,7 +164,7 @@ impl HostMemory {
 
     /// Copies bytes starting at `offset` into `dst`.
     pub fn read_at(&self, offset: usize, dst: &mut [u8]) -> HvResult<()> {
-        let guard = self.bytes.read().unwrap_or_else(|e| e.into_inner());
+        let guard = self.backing.read().unwrap_or_else(|e| e.into_inner());
         let Some(end) = offset.checked_add(dst.len()) else {
             return Err(HvError::MemoryAccessOutOfBounds {
                 addr: offset as u64,
@@ -101,13 +177,13 @@ impl HostMemory {
                 size: dst.len(),
             });
         }
-        dst.copy_from_slice(&guard[offset..end]);
+        guard.read_at(offset, dst);
         Ok(())
     }
 
     /// Writes `src` into the backing buffer starting at `offset`.
     pub fn write_at(&self, offset: usize, src: &[u8]) -> HvResult<()> {
-        let mut guard = self.bytes.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.backing.write().unwrap_or_else(|e| e.into_inner());
         let Some(end) = offset.checked_add(src.len()) else {
             return Err(HvError::MemoryAccessOutOfBounds {
                 addr: offset as u64,
@@ -120,8 +196,16 @@ impl HostMemory {
                 size: src.len(),
             });
         }
-        guard[offset..end].copy_from_slice(src);
+        guard.write_at(offset, src);
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn as_kvm_userspace_addr(&self) -> u64 {
+        self.backing
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_userspace_addr()
     }
 }
 

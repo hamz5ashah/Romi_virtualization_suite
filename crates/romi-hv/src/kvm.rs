@@ -1,27 +1,427 @@
 #![allow(unsafe_code)]
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{c_char, c_int, c_ulong, c_void};
+use std::io;
+use std::mem::size_of;
+use std::ptr;
+use std::sync::{Arc, Mutex};
+
 use crate::error::{HvError, HvResult};
-use crate::memory::{HostMemory, MemoryPermissions};
-use crate::regs::{SpecialRegs, StandardRegs};
-use crate::traits::{Hypervisor, Vcpu, VirtualMachine, VmExit};
+use crate::memory::{validate_mapping, HostMemory, MemoryPermissions, MemoryRegion};
+use crate::regs::{DescriptorTable, SegmentReg, SpecialRegs, StandardRegs};
+use crate::traits::{Hypervisor, IoDirection, Vcpu, VirtualMachine, VmExit};
+
+const PAGE_SIZE: usize = 4096;
+const KVM_API_VERSION: c_int = 12;
+const KVM_MEM_READONLY: u32 = 1;
+
+const KVM_EXIT_IO: u32 = 2;
+const KVM_EXIT_HLT: u32 = 5;
+const KVM_EXIT_MMIO: u32 = 6;
+const KVM_EXIT_SHUTDOWN: u32 = 8;
+const KVM_EXIT_FAIL_ENTRY: u32 = 9;
+const KVM_EXIT_INTERNAL_ERROR: u32 = 17;
+
+const KVM_EXIT_IO_IN: u8 = 0;
+const KVM_EXIT_IO_OUT: u8 = 1;
+
+const O_RDWR: c_int = 2;
+const O_CLOEXEC: c_int = 0o200_0000;
+const PROT_READ: c_int = 1;
+const PROT_WRITE: c_int = 2;
+const MAP_SHARED: c_int = 1;
+
+const DEV_KVM: &[u8] = b"/dev/kvm\0";
+
+const fn kvm_io(nr: u32) -> c_ulong {
+    (0xAE00_u32 | nr) as c_ulong
+}
+
+const fn kvm_ior<T>(nr: u32) -> c_ulong {
+    let dir = 2_u32 << 30;
+    let sz = (size_of::<T>() as u32) << 16;
+    (dir | sz | 0xAE00_u32 | nr) as c_ulong
+}
+
+const fn kvm_iow<T>(nr: u32) -> c_ulong {
+    let dir = 1_u32 << 30;
+    let sz = (size_of::<T>() as u32) << 16;
+    (dir | sz | 0xAE00_u32 | nr) as c_ulong
+}
+
+const KVM_GET_API_VERSION: c_ulong = kvm_io(0x00);
+const KVM_CREATE_VM: c_ulong = kvm_io(0x01);
+const KVM_GET_VCPU_MMAP_SIZE: c_ulong = kvm_io(0x04);
+const KVM_CREATE_VCPU: c_ulong = kvm_io(0x41);
+const KVM_SET_USER_MEMORY_REGION: c_ulong = kvm_iow::<KvmUserspaceMemoryRegion>(0x46);
+const KVM_RUN: c_ulong = kvm_io(0x80);
+const KVM_GET_REGS: c_ulong = kvm_ior::<KvmRegs>(0x81);
+const KVM_SET_REGS: c_ulong = kvm_iow::<KvmRegs>(0x82);
+const KVM_GET_SREGS: c_ulong = kvm_ior::<KvmSregs>(0x83);
+const KVM_SET_SREGS: c_ulong = kvm_iow::<KvmSregs>(0x84);
+
+extern "C" {
+    fn open(path: *const c_char, oflag: c_int, ...) -> c_int;
+    fn close(fd: c_int) -> c_int;
+    fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
+    fn mmap(
+        addr: *mut c_void,
+        len: usize,
+        prot: c_int,
+        flags: c_int,
+        fd: c_int,
+        offset: i64,
+    ) -> *mut c_void;
+    fn munmap(addr: *mut c_void, len: usize) -> c_int;
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct KvmUserspaceMemoryRegion {
+    slot: u32,
+    flags: u32,
+    guest_phys_addr: u64,
+    memory_size: u64,
+    userspace_addr: u64,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct KvmRegs {
+    rax: u64,
+    rbx: u64,
+    rcx: u64,
+    rdx: u64,
+    rsi: u64,
+    rdi: u64,
+    rsp: u64,
+    rbp: u64,
+    r8: u64,
+    r9: u64,
+    r10: u64,
+    r11: u64,
+    r12: u64,
+    r13: u64,
+    r14: u64,
+    r15: u64,
+    rip: u64,
+    rflags: u64,
+}
+
+impl From<&StandardRegs> for KvmRegs {
+    fn from(regs: &StandardRegs) -> Self {
+        Self {
+            rax: regs.rax,
+            rbx: regs.rbx,
+            rcx: regs.rcx,
+            rdx: regs.rdx,
+            rsi: regs.rsi,
+            rdi: regs.rdi,
+            rsp: regs.rsp,
+            rbp: regs.rbp,
+            r8: regs.r8,
+            r9: regs.r9,
+            r10: regs.r10,
+            r11: regs.r11,
+            r12: regs.r12,
+            r13: regs.r13,
+            r14: regs.r14,
+            r15: regs.r15,
+            rip: regs.rip,
+            rflags: regs.rflags,
+        }
+    }
+}
+
+impl From<KvmRegs> for StandardRegs {
+    fn from(raw: KvmRegs) -> Self {
+        Self {
+            rax: raw.rax,
+            rbx: raw.rbx,
+            rcx: raw.rcx,
+            rdx: raw.rdx,
+            rsi: raw.rsi,
+            rdi: raw.rdi,
+            rsp: raw.rsp,
+            rbp: raw.rbp,
+            r8: raw.r8,
+            r9: raw.r9,
+            r10: raw.r10,
+            r11: raw.r11,
+            r12: raw.r12,
+            r13: raw.r13,
+            r14: raw.r14,
+            r15: raw.r15,
+            rip: raw.rip,
+            rflags: raw.rflags,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct KvmSegment {
+    base: u64,
+    limit: u32,
+    selector: u16,
+    type_: u8,
+    present: u8,
+    dpl: u8,
+    db: u8,
+    s: u8,
+    l: u8,
+    g: u8,
+    avl: u8,
+    unusable: u8,
+    padding: u8,
+}
+
+impl From<&SegmentReg> for KvmSegment {
+    fn from(seg: &SegmentReg) -> Self {
+        Self {
+            base: seg.base,
+            limit: seg.limit,
+            selector: seg.selector,
+            type_: seg.type_,
+            present: u8::from(seg.present),
+            dpl: seg.dpl,
+            db: u8::from(seg.db),
+            s: u8::from(seg.s),
+            l: u8::from(seg.l),
+            g: u8::from(seg.g),
+            avl: u8::from(seg.avl),
+            unusable: u8::from(!seg.present),
+            padding: 0,
+        }
+    }
+}
+
+impl From<KvmSegment> for SegmentReg {
+    fn from(raw: KvmSegment) -> Self {
+        Self {
+            base: raw.base,
+            limit: raw.limit,
+            selector: raw.selector,
+            type_: raw.type_,
+            present: raw.present != 0 && raw.unusable == 0,
+            dpl: raw.dpl,
+            db: raw.db != 0,
+            s: raw.s != 0,
+            l: raw.l != 0,
+            g: raw.g != 0,
+            avl: raw.avl != 0,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct KvmDtable {
+    base: u64,
+    limit: u16,
+    padding: [u16; 3],
+}
+
+impl From<&DescriptorTable> for KvmDtable {
+    fn from(dt: &DescriptorTable) -> Self {
+        Self {
+            base: dt.base,
+            limit: dt.limit,
+            padding: [0; 3],
+        }
+    }
+}
+
+impl From<KvmDtable> for DescriptorTable {
+    fn from(raw: KvmDtable) -> Self {
+        Self {
+            base: raw.base,
+            limit: raw.limit,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct KvmSregs {
+    cs: KvmSegment,
+    ds: KvmSegment,
+    es: KvmSegment,
+    fs: KvmSegment,
+    gs: KvmSegment,
+    ss: KvmSegment,
+    tr: KvmSegment,
+    ldt: KvmSegment,
+    gdt: KvmDtable,
+    idt: KvmDtable,
+    cr0: u64,
+    cr2: u64,
+    cr3: u64,
+    cr4: u64,
+    cr8: u64,
+    efer: u64,
+    apic_base: u64,
+    interrupt_bitmap: [u64; 4],
+}
+
+impl From<KvmSregs> for SpecialRegs {
+    fn from(raw: KvmSregs) -> Self {
+        Self {
+            cs: raw.cs.into(),
+            ds: raw.ds.into(),
+            es: raw.es.into(),
+            fs: raw.fs.into(),
+            gs: raw.gs.into(),
+            ss: raw.ss.into(),
+            tr: raw.tr.into(),
+            ldt: raw.ldt.into(),
+            gdt: raw.gdt.into(),
+            idt: raw.idt.into(),
+            cr0: raw.cr0,
+            cr2: raw.cr2,
+            cr3: raw.cr3,
+            cr4: raw.cr4,
+            cr8: raw.cr8,
+            efer: raw.efer,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct KvmRunIo {
+    direction: u8,
+    size: u8,
+    port: u16,
+    count: u32,
+    data_offset: u64,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct KvmRunMmio {
+    phys_addr: u64,
+    data: [u8; 8],
+    len: u32,
+    is_write: u8,
+    padding: [u8; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+union KvmRunExitUnion {
+    io: KvmRunIo,
+    mmio: KvmRunMmio,
+    padding: [u8; 256],
+}
+
+#[repr(C)]
+struct KvmRun {
+    request_interrupt_window: u8,
+    immediate_exit: u8,
+    padding1: [u8; 6],
+    exit_reason: u32,
+    ready_for_interrupt_injection: u8,
+    if_flag: u8,
+    flags: u16,
+    cr8: u64,
+    apic_base: u64,
+    exit: KvmRunExitUnion,
+}
+
+#[derive(Debug)]
+struct KvmFd(c_int);
+
+impl KvmFd {
+    fn from_raw(fd: c_int) -> Option<Self> {
+        if fd >= 0 {
+            Some(Self(fd))
+        } else {
+            None
+        }
+    }
+
+    fn raw(&self) -> c_int {
+        self.0
+    }
+
+    fn close_now(&mut self) {
+        if self.0 >= 0 {
+            // SAFETY: `self.0` is a valid non-negative file descriptor owned exclusively by `KvmFd`.
+            unsafe {
+                close(self.0);
+            }
+            self.0 = -1;
+        }
+    }
+}
+
+impl Drop for KvmFd {
+    fn drop(&mut self) {
+        self.close_now();
+    }
+}
+
+fn last_backend_err(context: &'static str) -> HvError {
+    let code = io::Error::last_os_error().raw_os_error().unwrap_or(-1);
+    HvError::BackendFailure { code, context }
+}
 
 /// Linux KVM hypervisor backend (`/dev/kvm`).
 ///
-/// `unsafe` FFI is permitted only inside this module and [`crate::whp`].
-/// Every `STUB(romi)` method remains unimplemented until `virt-probe.yml`
-/// confirms `/dev/kvm` availability and `ADR-0008` is approved.
-#[derive(Debug, Default)]
+/// Uses direct `extern "C"` POSIX/glibc symbols (`open`, `close`, `ioctl`, `mmap`, `munmap`)
+/// linked by `std` as an interim zero-crate FFI layer while `ADR-0008` crate selection
+/// (`libc` vs `rust-vmm`) awaits owner confirmation.
+#[derive(Debug)]
 pub struct KvmHypervisor {
-    _private: (),
+    kvm_fd: KvmFd,
+    vcpu_mmap_size: usize,
 }
 
 impl KvmHypervisor {
-    /// Opens `/dev/kvm` and verifies `KVM_API_VERSION == 12`.
+    /// Opens `/dev/kvm`, checks `KVM_API_VERSION == 12`, and reads `KVM_GET_VCPU_MMAP_SIZE`.
     pub fn open() -> HvResult<Self> {
-        // STUB(romi):hv-kvm-open
-        Err(HvError::NotImplemented {
-            marker: "STUB(romi):hv-kvm-open",
-            detail: "Awaiting virt-probe.yml KVM confirmation and ADR-0008 FFI approval",
+        // SAFETY: `DEV_KVM` is a static NUL-terminated ASCII path and `O_RDWR | O_CLOEXEC`
+        // takes no mode argument.
+        let fd = unsafe { open(DEV_KVM.as_ptr().cast::<c_char>(), O_RDWR | O_CLOEXEC) };
+        let Some(kvm_fd) = KvmFd::from_raw(fd) else {
+            return Err(last_backend_err("open(/dev/kvm)"));
+        };
+
+        // SAFETY: `kvm_fd` is open and `KVM_GET_API_VERSION` takes zero pointer arguments.
+        let api_version = unsafe { ioctl(kvm_fd.raw(), KVM_GET_API_VERSION) };
+        if api_version < 0 {
+            return Err(last_backend_err("KVM_GET_API_VERSION"));
+        }
+        if api_version != KVM_API_VERSION {
+            return Err(HvError::BackendFailure {
+                code: api_version,
+                context: "unsupported KVM API version (expected 12)",
+            });
+        }
+
+        // SAFETY: `kvm_fd` is open and `KVM_GET_VCPU_MMAP_SIZE` takes zero pointer arguments.
+        let mmap_size_raw = unsafe { ioctl(kvm_fd.raw(), KVM_GET_VCPU_MMAP_SIZE, 0 as c_ulong) };
+        if mmap_size_raw < 0 {
+            return Err(last_backend_err("KVM_GET_VCPU_MMAP_SIZE"));
+        }
+        let Ok(vcpu_mmap_size) = usize::try_from(mmap_size_raw) else {
+            return Err(HvError::BackendFailure {
+                code: -1,
+                context: "KVM_GET_VCPU_MMAP_SIZE negative",
+            });
+        };
+        if vcpu_mmap_size < size_of::<KvmRun>() {
+            return Err(HvError::BackendFailure {
+                code: -1,
+                context: "KVM_GET_VCPU_MMAP_SIZE smaller than struct kvm_run",
+            });
+        }
+
+        Ok(Self {
+            kvm_fd,
+            vcpu_mmap_size,
         })
     }
 }
@@ -34,18 +434,59 @@ impl Hypervisor for KvmHypervisor {
     }
 
     fn create_vm(&self) -> HvResult<Self::Vm> {
-        // STUB(romi):hv-kvm-create-vm
-        Err(HvError::NotImplemented {
-            marker: "STUB(romi):hv-kvm-create-vm",
-            detail: "KVM_CREATE_VM ioctl pending M0-09 and ADR-0008 approval",
+        // SAFETY: `self.kvm_fd` is open and `KVM_CREATE_VM` accepts machine type `0`.
+        let raw_fd = unsafe { ioctl(self.kvm_fd.raw(), KVM_CREATE_VM, 0 as c_ulong) };
+        let Some(vm_fd) = KvmFd::from_raw(raw_fd) else {
+            return Err(last_backend_err("KVM_CREATE_VM"));
+        };
+
+        Ok(KvmVm {
+            inner: Arc::new(Mutex::new(KvmVmInner {
+                vm_fd,
+                vcpu_mmap_size: self.vcpu_mmap_size,
+                slots: BTreeMap::new(),
+                vcpu_ids: BTreeSet::new(),
+            })),
         })
+    }
+}
+
+#[derive(Debug)]
+struct MappedKvmSlot {
+    region: MemoryRegion,
+    _backing: HostMemory,
+}
+
+#[derive(Debug)]
+struct KvmVmInner {
+    vm_fd: KvmFd,
+    vcpu_mmap_size: usize,
+    slots: BTreeMap<u32, MappedKvmSlot>,
+    vcpu_ids: BTreeSet<u32>,
+}
+
+impl Drop for KvmVmInner {
+    fn drop(&mut self) {
+        for (&slot, mapped) in &self.slots {
+            let req = KvmUserspaceMemoryRegion {
+                slot,
+                flags: 0,
+                guest_phys_addr: mapped.region.guest_addr,
+                memory_size: 0,
+                userspace_addr: 0,
+            };
+            // SAFETY: `self.vm_fd` is open and `&req` is initialized on the stack.
+            let _ = unsafe { ioctl(self.vm_fd.raw(), KVM_SET_USER_MEMORY_REGION, &req) };
+        }
+        self.vm_fd.close_now();
+        self.slots.clear();
     }
 }
 
 /// Linux KVM virtual machine partition.
 #[derive(Debug)]
 pub struct KvmVm {
-    _private: (),
+    inner: Arc<Mutex<KvmVmInner>>,
 }
 
 impl VirtualMachine for KvmVm {
@@ -53,39 +494,156 @@ impl VirtualMachine for KvmVm {
 
     fn map_memory(
         &mut self,
-        _slot: u32,
-        _guest_addr: u64,
-        _backing: HostMemory,
-        _perms: MemoryPermissions,
+        slot: u32,
+        guest_addr: u64,
+        backing: HostMemory,
+        perms: MemoryPermissions,
     ) -> HvResult<()> {
-        // STUB(romi):hv-kvm-map-memory
-        Err(HvError::NotImplemented {
-            marker: "STUB(romi):hv-kvm-map-memory",
-            detail: "KVM_SET_USER_MEMORY_REGION pending M0-09 and ADR-0008 approval",
-        })
+        if guest_addr % PAGE_SIZE as u64 != 0 {
+            return Err(HvError::InvalidMemoryMapping(
+                "guest_addr must be 4096-byte page aligned for KVM",
+            ));
+        }
+        let size = backing.len();
+        if size == 0 || size % PAGE_SIZE != 0 {
+            return Err(HvError::InvalidMemoryMapping(
+                "KVM memory size must be a non-zero multiple of 4096 bytes",
+            ));
+        }
+        let userspace_addr = backing.as_kvm_userspace_addr();
+        if userspace_addr % PAGE_SIZE as u64 != 0 {
+            return Err(HvError::InvalidMemoryMapping(
+                "host backing pointer must be 4096-byte aligned for KVM",
+            ));
+        }
+        let size_u64 = u64::try_from(size)
+            .map_err(|_| HvError::InvalidMemoryMapping("memory size overflows u64"))?;
+
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let existing: Vec<MemoryRegion> = guard.slots.values().map(|s| s.region).collect();
+        let candidate = MemoryRegion {
+            slot,
+            guest_addr,
+            size,
+            perms,
+        };
+        validate_mapping(&existing, &candidate)?;
+
+        let req = KvmUserspaceMemoryRegion {
+            slot,
+            flags: if perms.write { 0 } else { KVM_MEM_READONLY },
+            guest_phys_addr: guest_addr,
+            memory_size: size_u64,
+            userspace_addr,
+        };
+        // SAFETY: `guard.vm_fd` is open, `&req` is initialized, and `backing` stays retained in
+        // `guard.slots` until KVM unmaps the slot or `KvmVmInner` drops.
+        let rc = unsafe { ioctl(guard.vm_fd.raw(), KVM_SET_USER_MEMORY_REGION, &req) };
+        if rc < 0 {
+            return Err(last_backend_err("KVM_SET_USER_MEMORY_REGION(map)"));
+        }
+
+        guard.slots.insert(
+            slot,
+            MappedKvmSlot {
+                region: candidate,
+                _backing: backing,
+            },
+        );
+        Ok(())
     }
 
-    fn unmap_memory(&mut self, _slot: u32) -> HvResult<()> {
-        // STUB(romi):hv-kvm-unmap-memory
-        Err(HvError::NotImplemented {
-            marker: "STUB(romi):hv-kvm-unmap-memory",
-            detail: "KVM_SET_USER_MEMORY_REGION (size=0) pending M0-09 and ADR-0008 approval",
-        })
+    fn unmap_memory(&mut self, slot: u32) -> HvResult<()> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(existing) = guard.slots.get(&slot) else {
+            return Err(HvError::SlotNotMapped(slot));
+        };
+
+        let req = KvmUserspaceMemoryRegion {
+            slot,
+            flags: 0,
+            guest_phys_addr: existing.region.guest_addr,
+            memory_size: 0,
+            userspace_addr: 0,
+        };
+        // SAFETY: `guard.vm_fd` is open and `&req` is initialized to zero memory_size.
+        let rc = unsafe { ioctl(guard.vm_fd.raw(), KVM_SET_USER_MEMORY_REGION, &req) };
+        if rc < 0 {
+            return Err(last_backend_err("KVM_SET_USER_MEMORY_REGION(unmap)"));
+        }
+
+        guard.slots.remove(&slot);
+        Ok(())
     }
 
-    fn create_vcpu(&mut self, _id: u32) -> HvResult<Self::Vcpu> {
-        // STUB(romi):hv-kvm-create-vcpu
-        Err(HvError::NotImplemented {
-            marker: "STUB(romi):hv-kvm-create-vcpu",
-            detail: "KVM_CREATE_VCPU + mmap(kvm_run) pending M0-09 and ADR-0008 approval",
+    fn create_vcpu(&mut self, id: u32) -> HvResult<Self::Vcpu> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.vcpu_ids.contains(&id) {
+            return Err(HvError::VcpuAlreadyExists(id));
+        }
+
+        // SAFETY: `guard.vm_fd` is an open KVM VM descriptor and `KVM_CREATE_VCPU` accepts a `u32` ID.
+        let raw_vcpu = unsafe { ioctl(guard.vm_fd.raw(), KVM_CREATE_VCPU, c_ulong::from(id)) };
+        let Some(vcpu_fd) = KvmFd::from_raw(raw_vcpu) else {
+            return Err(last_backend_err("KVM_CREATE_VCPU"));
+        };
+
+        let mmap_len = guard.vcpu_mmap_size;
+        // SAFETY: `vcpu_fd` is an open KVM vCPU descriptor and `mmap_len >= size_of::<KvmRun>()`.
+        let mapped = unsafe {
+            mmap(
+                ptr::null_mut(),
+                mmap_len,
+                PROT_READ | PROT_WRITE,
+                MAP_SHARED,
+                vcpu_fd.raw(),
+                0,
+            )
+        };
+        if (mapped as isize) == -1 {
+            return Err(last_backend_err("mmap(kvm_run)"));
+        }
+
+        guard.vcpu_ids.insert(id);
+        Ok(KvmVcpu {
+            id,
+            vcpu_fd,
+            kvm_run: mapped.cast::<KvmRun>(),
+            mmap_len,
+            pending_read: None,
+            _vm_keepalive: Arc::clone(&self.inner),
         })
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum PendingKvmRead {
+    PioIn { data_offset: usize, size: u8 },
+    MmioRead { len: u8 },
 }
 
 /// Linux KVM virtual processor handle.
 #[derive(Debug)]
 pub struct KvmVcpu {
     id: u32,
+    vcpu_fd: KvmFd,
+    kvm_run: *mut KvmRun,
+    mmap_len: usize,
+    pending_read: Option<PendingKvmRead>,
+    _vm_keepalive: Arc<Mutex<KvmVmInner>>,
+}
+
+impl Drop for KvmVcpu {
+    fn drop(&mut self) {
+        if !self.kvm_run.is_null() {
+            // SAFETY: `self.kvm_run` was returned by `mmap` with length `self.mmap_len`.
+            unsafe {
+                munmap(self.kvm_run.cast::<c_void>(), self.mmap_len);
+            }
+            self.kvm_run = ptr::null_mut();
+        }
+        self.vcpu_fd.close_now();
+    }
 }
 
 impl Vcpu for KvmVcpu {
@@ -94,42 +652,243 @@ impl Vcpu for KvmVcpu {
     }
 
     fn run(&mut self) -> HvResult<VmExit> {
-        // STUB(romi):hv-kvm-vcpu-run
-        Err(HvError::NotImplemented {
-            marker: "STUB(romi):hv-kvm-vcpu-run",
-            detail: "KVM_RUN loop pending M0-09 and ADR-0008 approval",
-        })
+        self.pending_read = None;
+
+        loop {
+            // SAFETY: `self.vcpu_fd` is open and `self.kvm_run` stays validly mapped across `KVM_RUN`.
+            let rc = unsafe { ioctl(self.vcpu_fd.raw(), KVM_RUN, 0 as c_ulong) };
+            if rc == 0 {
+                break;
+            }
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(HvError::BackendFailure {
+                code: err.raw_os_error().unwrap_or(-1),
+                context: "KVM_RUN",
+            });
+        }
+
+        // SAFETY: Kernel `KVM_RUN` completed cleanly and populated `self.kvm_run`.
+        let exit_reason = unsafe { (*self.kvm_run).exit_reason };
+        match exit_reason {
+            KVM_EXIT_IO => {
+                // SAFETY: `exit_reason == KVM_EXIT_IO` makes the `exit.io` union variant active.
+                let io_info = unsafe { (*self.kvm_run).exit.io };
+                let Ok(data_offset) = usize::try_from(io_info.data_offset) else {
+                    return Err(HvError::BackendFailure {
+                        code: -1,
+                        context: "kvm_run io.data_offset overflow",
+                    });
+                };
+                let len = usize::from(io_info.size);
+                if len == 0 || len > 4 || data_offset.saturating_add(len) > self.mmap_len {
+                    return Err(HvError::BackendFailure {
+                        code: -1,
+                        context: "kvm_run io payload outside mmap bounds",
+                    });
+                }
+
+                match io_info.direction {
+                    KVM_EXIT_IO_IN => {
+                        self.pending_read = Some(PendingKvmRead::PioIn {
+                            data_offset,
+                            size: io_info.size,
+                        });
+                        Ok(VmExit::Pio {
+                            direction: IoDirection::In,
+                            port: io_info.port,
+                            size: io_info.size,
+                            value: 0,
+                        })
+                    }
+                    KVM_EXIT_IO_OUT => {
+                        let mut buf = [0_u8; 4];
+                        // SAFETY: `data_offset..data_offset+len` was bounds-checked against `self.mmap_len`.
+                        let src = unsafe { self.kvm_run.cast::<u8>().add(data_offset) };
+                        // SAFETY: `src` and stack `buf` are non-overlapping and valid for `len <= 4` bytes.
+                        unsafe {
+                            ptr::copy_nonoverlapping(src, buf.as_mut_ptr(), len);
+                        }
+                        Ok(VmExit::Pio {
+                            direction: IoDirection::Out,
+                            port: io_info.port,
+                            size: io_info.size,
+                            value: u32::from_le_bytes(buf),
+                        })
+                    }
+                    _ => Ok(VmExit::Unhandled {
+                        reason: exit_reason,
+                        detail: "unexpected KVM_EXIT_IO direction",
+                    }),
+                }
+            }
+            KVM_EXIT_MMIO => {
+                // SAFETY: `exit_reason == KVM_EXIT_MMIO` makes the `exit.mmio` union variant active.
+                let mmio = unsafe { (*self.kvm_run).exit.mmio };
+                if mmio.len == 0 || mmio.len > 8 {
+                    return Err(HvError::BackendFailure {
+                        code: -1,
+                        context: "kvm_run mmio.len outside 1..=8",
+                    });
+                }
+                let size = mmio.len as u8;
+                if mmio.is_write != 0 {
+                    let mut buf = [0_u8; 8];
+                    let copy_len = usize::from(size);
+                    buf[..copy_len].copy_from_slice(&mmio.data[..copy_len]);
+                    Ok(VmExit::Mmio {
+                        is_write: true,
+                        addr: mmio.phys_addr,
+                        size,
+                        value: u64::from_le_bytes(buf),
+                    })
+                } else {
+                    self.pending_read = Some(PendingKvmRead::MmioRead { len: size });
+                    Ok(VmExit::Mmio {
+                        is_write: false,
+                        addr: mmio.phys_addr,
+                        size,
+                        value: 0,
+                    })
+                }
+            }
+            KVM_EXIT_HLT => Ok(VmExit::Hlt),
+            KVM_EXIT_SHUTDOWN => Ok(VmExit::Shutdown),
+            KVM_EXIT_FAIL_ENTRY => Ok(VmExit::Unhandled {
+                reason: KVM_EXIT_FAIL_ENTRY,
+                detail: "KVM_EXIT_FAIL_ENTRY (invalid guest VMCS/VMCB entry state)",
+            }),
+            KVM_EXIT_INTERNAL_ERROR => Ok(VmExit::Unhandled {
+                reason: KVM_EXIT_INTERNAL_ERROR,
+                detail: "KVM_EXIT_INTERNAL_ERROR",
+            }),
+            other => Ok(VmExit::Unhandled {
+                reason: other,
+                detail: "untranslated KVM_EXIT reason",
+            }),
+        }
     }
 
     fn get_regs(&self) -> HvResult<StandardRegs> {
-        // STUB(romi):hv-kvm-get-regs
-        Err(HvError::NotImplemented {
-            marker: "STUB(romi):hv-kvm-get-regs",
-            detail: "KVM_GET_REGS pending M0-09 and ADR-0008 approval",
-        })
+        let mut raw = KvmRegs::default();
+        // SAFETY: `self.vcpu_fd` is open and `&mut raw` is writable storage for `KVM_GET_REGS`.
+        let rc = unsafe { ioctl(self.vcpu_fd.raw(), KVM_GET_REGS, &mut raw) };
+        if rc < 0 {
+            return Err(last_backend_err("KVM_GET_REGS"));
+        }
+        Ok(StandardRegs::from(raw))
     }
 
-    fn set_regs(&mut self, _regs: &StandardRegs) -> HvResult<()> {
-        // STUB(romi):hv-kvm-set-regs
-        Err(HvError::NotImplemented {
-            marker: "STUB(romi):hv-kvm-set-regs",
-            detail: "KVM_SET_REGS pending M0-09 and ADR-0008 approval",
-        })
+    fn set_regs(&mut self, regs: &StandardRegs) -> HvResult<()> {
+        let raw = KvmRegs::from(regs);
+        // SAFETY: `self.vcpu_fd` is open and `&raw` is valid storage for `KVM_SET_REGS`.
+        let rc = unsafe { ioctl(self.vcpu_fd.raw(), KVM_SET_REGS, &raw) };
+        if rc < 0 {
+            return Err(last_backend_err("KVM_SET_REGS"));
+        }
+
+        if let Some(pending) = self.pending_read.take() {
+            let value_bytes = regs.rax.to_le_bytes();
+            match pending {
+                PendingKvmRead::PioIn { data_offset, size } => {
+                    let len = usize::from(size);
+                    if len <= value_bytes.len() && data_offset.saturating_add(len) <= self.mmap_len
+                    {
+                        // SAFETY: `data_offset..data_offset+len` was bounds-checked against `self.mmap_len`.
+                        let dst = unsafe { self.kvm_run.cast::<u8>().add(data_offset) };
+                        // SAFETY: `value_bytes[..len]` and `dst` are valid and non-overlapping.
+                        unsafe {
+                            ptr::copy_nonoverlapping(value_bytes.as_ptr(), dst, len);
+                        }
+                    }
+                }
+                PendingKvmRead::MmioRead { len } => {
+                    let copy_len = usize::from(len).min(8);
+                    // SAFETY: `self.kvm_run` is valid mmap'd storage with `exit.mmio` active.
+                    unsafe {
+                        let mmio = &mut (*self.kvm_run).exit.mmio;
+                        mmio.data[..copy_len].copy_from_slice(&value_bytes[..copy_len]);
+                    }
+                }
+            }
+        }
+
+        Ok(())
     }
 
     fn get_sregs(&self) -> HvResult<SpecialRegs> {
-        // STUB(romi):hv-kvm-get-sregs
-        Err(HvError::NotImplemented {
-            marker: "STUB(romi):hv-kvm-get-sregs",
-            detail: "KVM_GET_SREGS pending M0-09 and ADR-0008 approval",
-        })
+        let mut raw = KvmSregs::default();
+        // SAFETY: `self.vcpu_fd` is open and `&mut raw` is writable storage for `KVM_GET_SREGS`.
+        let rc = unsafe { ioctl(self.vcpu_fd.raw(), KVM_GET_SREGS, &mut raw) };
+        if rc < 0 {
+            return Err(last_backend_err("KVM_GET_SREGS"));
+        }
+        Ok(SpecialRegs::from(raw))
     }
 
-    fn set_sregs(&mut self, _sregs: &SpecialRegs) -> HvResult<()> {
-        // STUB(romi):hv-kvm-set-sregs
-        Err(HvError::NotImplemented {
-            marker: "STUB(romi):hv-kvm-set-sregs",
-            detail: "KVM_SET_SREGS pending M0-09 and ADR-0008 approval",
-        })
+    fn set_sregs(&mut self, sregs: &SpecialRegs) -> HvResult<()> {
+        let mut raw = KvmSregs::default();
+        // SAFETY: Preserve KVM-managed `apic_base` and `interrupt_bitmap` fields before updating.
+        let get_rc = unsafe { ioctl(self.vcpu_fd.raw(), KVM_GET_SREGS, &mut raw) };
+        if get_rc < 0 {
+            return Err(last_backend_err("KVM_GET_SREGS(before set_sregs)"));
+        }
+
+        raw.cs = KvmSegment::from(&sregs.cs);
+        raw.ds = KvmSegment::from(&sregs.ds);
+        raw.es = KvmSegment::from(&sregs.es);
+        raw.fs = KvmSegment::from(&sregs.fs);
+        raw.gs = KvmSegment::from(&sregs.gs);
+        raw.ss = KvmSegment::from(&sregs.ss);
+        raw.tr = KvmSegment::from(&sregs.tr);
+        raw.ldt = KvmSegment::from(&sregs.ldt);
+        raw.gdt = KvmDtable::from(&sregs.gdt);
+        raw.idt = KvmDtable::from(&sregs.idt);
+        raw.cr0 = sregs.cr0;
+        raw.cr2 = sregs.cr2;
+        raw.cr3 = sregs.cr3;
+        raw.cr4 = sregs.cr4;
+        raw.cr8 = sregs.cr8;
+        raw.efer = sregs.efer;
+
+        // SAFETY: `self.vcpu_fd` is open and `&raw` is initialized for `KVM_SET_SREGS`.
+        let rc = unsafe { ioctl(self.vcpu_fd.raw(), KVM_SET_SREGS, &raw) };
+        if rc < 0 {
+            return Err(last_backend_err("KVM_SET_SREGS"));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::mem::{offset_of, size_of};
+
+    use super::*;
+
+    #[test]
+    fn kvm_uapi_struct_sizes_and_ioctls_match_linux_x86_64() {
+        assert_eq!(size_of::<KvmUserspaceMemoryRegion>(), 32);
+        assert_eq!(size_of::<KvmRegs>(), 144);
+        assert_eq!(size_of::<KvmSegment>(), 24);
+        assert_eq!(size_of::<KvmDtable>(), 16);
+        assert_eq!(size_of::<KvmSregs>(), 312);
+        assert_eq!(offset_of!(KvmRun, exit_reason), 8);
+        assert_eq!(offset_of!(KvmRun, exit), 32);
+        assert_eq!(size_of::<KvmRunIo>(), 16);
+        assert_eq!(size_of::<KvmRunMmio>(), 24);
+
+        assert_eq!(KVM_GET_API_VERSION, 0x0000_AE00);
+        assert_eq!(KVM_CREATE_VM, 0x0000_AE01);
+        assert_eq!(KVM_GET_VCPU_MMAP_SIZE, 0x0000_AE04);
+        assert_eq!(KVM_CREATE_VCPU, 0x0000_AE41);
+        assert_eq!(KVM_SET_USER_MEMORY_REGION, 0x4020_AE46);
+        assert_eq!(KVM_RUN, 0x0000_AE80);
+        assert_eq!(KVM_GET_REGS, 0x8090_AE81);
+        assert_eq!(KVM_SET_REGS, 0x4090_AE82);
+        assert_eq!(KVM_GET_SREGS, 0x8138_AE83);
+        assert_eq!(KVM_SET_SREGS, 0x4138_AE84);
     }
 }

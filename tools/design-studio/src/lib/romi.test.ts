@@ -192,6 +192,7 @@ test('repository artifacts exist on disk: ADRs 0001-0008, threat model, CI, virt
     'crates/romi-hv/src/mock.rs',
     'crates/romi-hv/src/kvm.rs',
     'crates/romi-hv/src/whp.rs',
+    'crates/romi-hv/tests/kvm_guest.rs',
     'crates/romi-hv/tests/public_api.rs',
     'docs/third-party.md',
     'docs/threat-model/v1.md',
@@ -264,7 +265,7 @@ test('simplified small-size heart (16/24/32 px) omits inner vessel lines, uses t
   assert.ok(aboutWireframe.includes('data-heart-tier="small"'), 'About wireframe must embed the simplified small-size heart');
 });
 
-test('CI workflow pins every uses: entry to a 40-char commit SHA, tests ubuntu-24.04 & windows-2025, and virt-probe.yml uses zero third-party actions', () => {
+test('CI workflow pins every uses: entry to a 40-char commit SHA, checks /dev/kvm conditionally, and virt-probe.yml uses zero third-party actions', () => {
   const ci = fs.readFileSync(path.join(repoRoot, '.github/workflows/ci.yml'), 'utf8');
   const usesLines = ci
     .split(/\r?\n/)
@@ -287,6 +288,9 @@ test('CI workflow pins every uses: entry to a 40-char commit SHA, tests ubuntu-2
     'cargo clippy --workspace --all-targets -- -D warnings',
     'cargo build --workspace --all-targets',
     'cargo test --workspace',
+    'if [ -e /dev/kvm ]',
+    'kvm_real_mode_guest_prints_ok_and_halts',
+    'SKIPPED:',
     'cargo-deny-action',
     'rustsec/audit-check',
   ]) {
@@ -335,7 +339,7 @@ test('CI workflow pins every uses: entry to a 40-char commit SHA, tests ubuntu-2
   assert.ok(pkg.scripts.dev.includes('--host=localhost'), `Expected dev script to bind --host=localhost, got: ${pkg.scripts.dev}`);
 });
 
-test('crates/romi-hv adds zero unapproved crates, forbids unsafe outside kvm/whp, gates mock under #[cfg(test)], and lists every STUB(romi) in STATUS.md', async () => {
+test('crates/romi-hv adds zero unapproved crates, forbids unsafe outside kvm/whp, implements KVM + OK\\n test, and tracks every WHP STUB(romi) in STATUS.md', async () => {
   const hvCargo = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/Cargo.toml'), 'utf8');
   const depsSection = hvCargo.split('[dependencies]')[1] ?? '';
   assert.equal(depsSection.trim(), '', 'crates/romi-hv/Cargo.toml must not declare external crates until ADR-0008 approval');
@@ -347,6 +351,7 @@ test('crates/romi-hv adds zero unapproved crates, forbids unsafe outside kvm/whp
     'crates/romi-hv/src/traits.rs',
     'crates/romi-hv/src/conformance.rs',
     'crates/romi-hv/src/mock.rs',
+    'crates/romi-hv/tests/kvm_guest.rs',
     'crates/romi-hv/tests/public_api.rs',
   ];
   for (const rel of forbidModules) {
@@ -359,24 +364,39 @@ test('crates/romi-hv adds zero unapproved crates, forbids unsafe outside kvm/whp
   assert.match(libRs, /#\[cfg\(target_os = "linux"\)\]\s*pub mod kvm;/);
   assert.match(libRs, /#\[cfg\(target_os = "windows"\)\]\s*pub mod whp;/);
 
+  const kvmRs = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/src/kvm.rs'), 'utf8');
+  assert.equal(kvmRs.match(/STUB\(romi\):[a-z0-9-]+/g), null, 'kvm.rs should have zero STUB(romi) markers after M0-09 implementation');
+  assert.ok(kvmRs.includes('SAFETY:'), 'kvm.rs must document every unsafe block with a SAFETY comment');
+
+  const kvmGuestTest = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/tests/kvm_guest.rs'), 'utf8');
+  assert.ok(
+    kvmGuestTest.includes('kvm_real_mode_guest_prints_ok_and_halts') &&
+      kvmGuestTest.includes('0x03F8') &&
+      kvmGuestTest.includes('b"OK\\n"') &&
+      kvmGuestTest.includes('VmExit::Hlt'),
+    'kvm_guest.rs must verify the tiny real-mode COM1 OK\\n payload and VmExit::Hlt'
+  );
+
   const statusMd = fs.readFileSync(path.join(repoRoot, 'STATUS.md'), 'utf8');
+  assert.ok(statusMd.includes('25b3d49') && statusMd.includes('NOT a hypervisor backend'), 'STATUS.md must link commit 25b3d49 and note mock is not a backend');
+
   const { STATUS_ITEMS, STUB_LEDGER } = await import('./status');
   const ledgerMarkers = new Set(STUB_LEDGER.map((s) => s.marker));
 
-  for (const backend of ['crates/romi-hv/src/kvm.rs', 'crates/romi-hv/src/whp.rs']) {
-    const src = fs.readFileSync(path.join(repoRoot, backend), 'utf8');
-    const matches = src.match(/STUB\(romi\):[a-z0-9-]+/g) ?? [];
-    assert.ok(matches.length > 0, `Expected STUB(romi) markers in ${backend}`);
-    for (const marker of new Set(matches)) {
-      assert.ok(statusMd.includes(marker), `${marker} from ${backend} must be listed in STATUS.md`);
-      assert.ok(ledgerMarkers.has(marker), `${marker} from ${backend} must be listed in status.ts STUB_LEDGER`);
-    }
+  const whpSrc = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/src/whp.rs'), 'utf8');
+  const whpMatches = whpSrc.match(/STUB\(romi\):[a-z0-9-]+/g) ?? [];
+  assert.ok(whpMatches.length > 0, 'Expected STUB(romi) markers in whp.rs');
+  for (const marker of new Set(whpMatches)) {
+    assert.ok(statusMd.includes(marker), `${marker} from whp.rs must be listed in STATUS.md`);
+    assert.ok(ledgerMarkers.has(marker), `${marker} from whp.rs must be listed in status.ts STUB_LEDGER`);
   }
 
+  const m06 = STATUS_ITEMS.find((i) => i.id === 'M0-06');
   const m08 = STATUS_ITEMS.find((i) => i.id === 'M0-08');
   const m09 = STATUS_ITEMS.find((i) => i.id === 'M0-09');
   const m10 = STATUS_ITEMS.find((i) => i.id === 'M0-10');
-  assert.equal(m08?.status, 'In progress');
+  assert.equal(m06?.status, 'In progress');
+  assert.equal(m08?.status, 'Done (tested)');
   assert.equal(m09?.status, 'Blocked');
   assert.equal(m10?.status, 'Blocked');
 });

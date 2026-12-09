@@ -251,8 +251,8 @@ export default function App() {
               Option A / CI Handoff Status
             </div>
             <div>M0-06 Wireframes: In progress (awaiting sign-off)</div>
-            <div>M0-08 romi-hv: In progress (CI green pending)</div>
-            <div>M0-09/10 KVM &amp; WHP: Blocked (awaiting virt-probe)</div>
+            <div>M0-08 romi-hv: Done (CI run #5 · 25b3d49)</div>
+            <div>M0-09 KVM / M0-10 WHP: Blocked</div>
           </div>
         </nav>
 

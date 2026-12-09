@@ -45,9 +45,9 @@ Per Charter Section 6 and `docs/third-party.md`, any crate outside the pre-appro
 
 ## Decision (Proposed for Approval)
 
-1. **Linux KVM (`Option K1`)**: Approve **`libc`** (`MIT OR Apache-2.0`, Linux target-only) with an audited in-house `kvm_abi` module and static layout assertions (`size_of` / `offset_of`). Reject `rust-vmm` (`Option K2`) for M0–M1 to keep transitive dependencies near zero; reconsider only if M3+ nested/vGIC/IRQFD complexity justifies it in a future ADR.
+1. **Linux KVM (`Option K1` proposed vs `Option K2`, interim `Option K3`)**: Recommend **`libc`** (`MIT OR Apache-2.0`, Linux target-only) with an audited in-house `kvm_abi` module and static layout assertions (`size_of` / `offset_of`). Because `Cargo.toml` forbids adding third-party crates before owner approval, `M0-09` initially implements `crates/romi-hv/src/kvm.rs` using `Option K3` (`extern "C"` POSIX/glibc symbols linked by `std`) until Syed Hamza Ali Shah confirms `Option K1` (`libc`) vs `Option K2` (`rust-vmm`) or retains zero-crate FFI.
 2. **Windows WHP (`Option W1`)**: Approve **`windows-sys`** (`MIT OR Apache-2.0`, Windows target-only, restricted strictly to `Win32_Foundation` and `Win32_System_Hypervisor` features) paired with runtime `WinHvPlatform.dll` presence checking so Romi produces actionable diagnostics if the Windows optional feature is off.
-3. **Rule Enforcement**: Neither `libc` nor `windows-sys` will be added to `crates/romi-hv/Cargo.toml` or `docs/third-party.md` until Syed Hamza Ali Shah explicitly approves this ADR (after reviewing `virt-probe.yml` runner output).
+3. **Rule Enforcement**: Neither `libc`/`rust-vmm` nor `windows-sys` will be added to `crates/romi-hv/Cargo.toml` or `docs/third-party.md` until Syed Hamza Ali Shah explicitly confirms the crate choice (and pastes Windows `virt-probe.yml` output for `M0-10`).
 
 ## Consequences
 

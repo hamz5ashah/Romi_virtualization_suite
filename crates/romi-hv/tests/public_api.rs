@@ -29,6 +29,16 @@ fn host_memory_reads_writes_and_bounds_check() {
             size: 4,
         })
     );
+
+    let multi = HostMemory::new_zeroed(8192).expect("allocate two pages");
+    multi
+        .write_at(4092, b"cross-page")
+        .expect("write spanning page boundary");
+    let mut span = [0_u8; 10];
+    multi
+        .read_at(4092, &mut span)
+        .expect("read spanning page boundary");
+    assert_eq!(&span, b"cross-page");
 }
 
 #[test]
@@ -66,27 +76,14 @@ fn validate_mapping_detects_overflow_and_overlap() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn linux_kvm_backend_is_explicitly_stubbed_until_virt_probe_and_adr_0008() {
+fn linux_kvm_backend_is_implemented_not_stubbed() {
     use romi_hv::{Hypervisor, KvmHypervisor};
 
-    let stub_hv = KvmHypervisor::default();
-    assert_eq!(stub_hv.name(), "kvm");
-    let open_res = KvmHypervisor::open();
-    assert!(matches!(
-        open_res,
-        Err(HvError::NotImplemented {
-            marker: "STUB(romi):hv-kvm-open",
-            ..
-        })
-    ));
-    let create_res = stub_hv.create_vm();
-    assert!(matches!(
-        create_res,
-        Err(HvError::NotImplemented {
-            marker: "STUB(romi):hv-kvm-create-vm",
-            ..
-        })
-    ));
+    match KvmHypervisor::open() {
+        Ok(hv) => assert_eq!(hv.name(), "kvm"),
+        Err(HvError::BackendFailure { .. }) => {}
+        Err(other) => panic!("expected Ok or BackendFailure when probing /dev/kvm, got {other:?}"),
+    }
 }
 
 #[cfg(target_os = "windows")]
