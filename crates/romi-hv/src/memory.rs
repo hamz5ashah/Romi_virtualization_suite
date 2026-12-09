@@ -131,7 +131,7 @@ impl HostMemory {
                 "memory size must be non-zero",
             ));
         }
-        let backing = if size % PAGE_SIZE == 0 {
+        let backing = if size.is_multiple_of(PAGE_SIZE) {
             Backing::Pages(vec![AlignedPage([0_u8; PAGE_SIZE]); size / PAGE_SIZE])
         } else {
             Backing::Bytes(vec![0_u8; size])
