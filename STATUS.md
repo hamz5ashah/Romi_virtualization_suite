@@ -26,8 +26,8 @@
 | `M0-04` | Brand & Icons | Custom SVG Romi heart mark (4 detailed + 4 simplified small-size `<= 32 px` variants) & 14 single-stroke VM icons | **Done (tested)** | `docs/design/brand/romi-heart-{,small-}{color-light,color-dark,mono-light,mono-dark}.svg`, verified valid SVG with zero emoji glyphs and zero inner vessel lines at 16/24/32 px |
 | `M0-05` | Design System | `docs/design/tokens.json` -> generated CSS/TS tokens (`controlBorder >= 3:1`, system fonts only) & Component Inventory | **Done (tested)** | `docs/design/tokens.json`, `docs/design/component-inventory.md`, `tools/design-studio/src/generated/tokens.{css,ts}`; `npm test` verifies WCAG AA 4.5:1 text & WCAG 1.4.11 3.0:1 `controlBorder` |
 | `M0-06` | Wireframes | 8 standalone annotated SVG wireframes + interactive review studio | **In progress** | `docs/design/wireframes/01-main-window.svg` .. `08-about-developer.svg` exported and XML-validated; remains **In progress** until Syed Hamza Ali Shah explicitly approves all 8 wireframes |
-| `M0-07` | Supply Chain | Dependency policy, `cargo-deny` rules, `package-lock.json`, SHA-pinned CI (`ubuntu-24.04` & `windows-2025`), `virt-probe.yml` | **In progress** | `docs/third-party.md`, `tools/deny.toml`, `package-lock.json`, `.github/workflows/ci.yml` (all SHAs verified via `git ls-remote`), `.github/workflows/virt-probe.yml`; awaiting green CI run |
-| `M0-08` | Hypervisor Core | Cargo workspace & `crates/romi-hv` (`Hypervisor` trait, typed `VmExit`s, `#![forbid(unsafe_code)]` outside backends, conformance suite + `#[cfg(test)]` in-memory mock) | **In progress** | `Cargo.toml`, `crates/romi-hv/Cargo.toml`, `crates/romi-hv/src/{lib,error,memory,regs,traits,conformance,mock,kvm,whp}.rs`, `crates/romi-hv/tests/public_api.rs`; **Done only when CI is green on both `ubuntu-24.04` & `windows-2025` (linked run pending)** |
+| `M0-07` | Supply Chain | Dependency policy, `cargo-deny` rules, `package-lock.json`, `rust-toolchain.toml` (`1.92.0`), SHA-pinned CI (`ubuntu-24.04` & `windows-2025`), `format.yml`, `virt-probe.yml` | **In progress** | `docs/third-party.md`, `tools/deny.toml`, `package-lock.json`, `rust-toolchain.toml`, `.github/workflows/{ci,format,virt-probe}.yml`; awaiting green CI run |
+| `M0-08` | Hypervisor Core | Cargo workspace & `crates/romi-hv` (`Hypervisor` trait, typed `VmExit`s, `#![forbid(unsafe_code)]` outside backends, conformance suite + `#[cfg(test)]` in-memory mock) | **In progress** | `Cargo.toml`, `rust-toolchain.toml`, `crates/romi-hv/Cargo.toml`, `crates/romi-hv/src/{lib,error,memory,regs,traits,conformance,mock,kvm,whp}.rs`, `crates/romi-hv/tests/public_api.rs`; **stays In progress until CI is green on both `ubuntu-24.04` & `windows-2025` (prior run failed `cargo fmt --check`; run `format.yml` then re-verify)** |
 | `M0-09` | Hypervisor Linux | KVM backend booting tiny x86-64 guest writing to COM1 (`0x3F8`) | **Blocked** | Blocked until owner runs `.github/workflows/virt-probe.yml` on `ubuntu-24.04` and approves `ADR-0008`. Test-only mock does not count as a KVM backend. |
 | `M0-10` | Hypervisor Windows | WHP backend running identical serial-port conformance guest on Windows 10/11 | **Blocked** | Blocked until owner runs `.github/workflows/virt-probe.yml` on `windows-2025` and approves `ADR-0008`. Test-only mock does not count as a WHP backend. |
 
@@ -35,7 +35,7 @@
 
 ## CI Runs Ledger
 
-- `M0-08` (`ci.yml` on `ubuntu-24.04` & `windows-2025`): _Pending push & CI run URL_
+- `M0-08` (`ci.yml` on `ubuntu-24.04` & `windows-2025`): **In progress** — failed `cargo fmt --all -- --check` (`rustc`/`cargo` unavailable in sandbox); `.github/workflows/format.yml` and `rust-toolchain.toml` added to auto-format cleanly via `workflow_dispatch`.
 - Virtualization host probe (`virt-probe.yml`): _Pending manual `workflow_dispatch` & pasted results_
 
 ---

@@ -312,6 +312,7 @@ export const HARDEST_PROBLEMS: HardestProblem[] = [
 
 export const REPO_LAYOUT = `romi/
 ├── Cargo.toml                 # Rust workspace manifest (M0-08 In progress)
+├── rust-toolchain.toml        # Pinned stable Rust toolchain (1.92.0, rustfmt, clippy)
 ├── CHARTER.md                 # Verbatim project charter (Written)
 ├── STATUS.md                  # Honest status ledger & STUB(romi) list (Written)
 ├── FEATURES.md                # Milestone feature matrix M0–M10 (Written)
@@ -319,6 +320,7 @@ export const REPO_LAYOUT = `romi/
 ├── about.toml                 # Empty optional developer metadata (Written)
 ├── .github/workflows/
 │   ├── ci.yml                 # Design studio, ubuntu-24.04/windows-2025 Rust CI, deny, audit, SBOM
+│   ├── format.yml             # Manual workflow_dispatch rustfmt auto-commit (actions/checkout only)
 │   └── virt-probe.yml         # Manual workflow_dispatch KVM / WHP probe (zero third-party actions)
 ├── crates/
 │   └── romi-hv/               # Unified Hypervisor trait + test-only mock + kvm/whp stubs

@@ -181,6 +181,7 @@ test('repository artifacts exist on disk: ADRs 0001-0008, threat model, CI, virt
     'SECURITY.md',
     'about.toml',
     'Cargo.toml',
+    'rust-toolchain.toml',
     'crates/romi-hv/Cargo.toml',
     'crates/romi-hv/src/lib.rs',
     'crates/romi-hv/src/error.rs',
@@ -206,6 +207,7 @@ test('repository artifacts exist on disk: ADRs 0001-0008, threat model, CI, virt
     'docs/adr/ADR-0008-kvm-whp-ffi-strategy.md',
     'tools/deny.toml',
     '.github/workflows/ci.yml',
+    '.github/workflows/format.yml',
     '.github/workflows/virt-probe.yml',
     'docs/design/wireframes/01-main-window.svg',
     'docs/design/wireframes/02-vm-console.svg',
@@ -300,6 +302,27 @@ test('CI workflow pins every uses: entry to a 40-char commit SHA, tests ubuntu-2
   assert.ok(virtProbe.includes('workflow_dispatch'), 'virt-probe.yml must use workflow_dispatch');
   assert.ok(virtProbe.includes('/dev/kvm') && virtProbe.includes('vmx|svm'), 'virt-probe.yml must probe KVM and CPU flags on Linux');
   assert.ok(virtProbe.includes('HypervisorPlatform') && virtProbe.includes('VirtualizationFirmwareEnabled'), 'virt-probe.yml must probe WHP and firmware virt on Windows');
+
+  const formatYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/format.yml'), 'utf8');
+  const formatUses = formatYml
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith('uses:') || l.startsWith('- uses:'));
+  assert.deepEqual(
+    formatUses,
+    ['- uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0'],
+    'format.yml must use only the pinned actions/checkout SHA from ci.yml'
+  );
+  assert.ok(formatYml.includes('workflow_dispatch:') && !formatYml.includes('push:') && !formatYml.includes('pull_request:'));
+  assert.ok(formatYml.includes('contents: write'));
+  assert.ok(formatYml.includes('runs-on: ubuntu-24.04'));
+  assert.ok(formatYml.includes('cargo fmt --all'));
+  assert.ok(formatYml.includes('Apply rustfmt') && formatYml.includes('git push'));
+
+  const toolchainToml = fs.readFileSync(path.join(repoRoot, 'rust-toolchain.toml'), 'utf8');
+  assert.match(toolchainToml, /channel = "\d+\.\d+\.\d+"/);
+  assert.ok(toolchainToml.includes('"rustfmt"') && toolchainToml.includes('"clippy"'));
+  assert.ok(ci.includes('rust-toolchain.toml'), 'ci.yml should resolve exact channel from rust-toolchain.toml');
 
   const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
     scripts: Record<string, string>;
