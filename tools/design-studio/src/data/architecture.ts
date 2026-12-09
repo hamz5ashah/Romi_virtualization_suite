@@ -312,7 +312,7 @@ export const HARDEST_PROBLEMS: HardestProblem[] = [
 
 export const REPO_LAYOUT = `romi/
 ├── Cargo.toml                 # Rust workspace manifest (M0-08 In progress)
-├── rust-toolchain.toml        # Pinned stable Rust toolchain (1.92.0, rustfmt, clippy)
+├── rust-toolchain.toml        # Pinned stable Rust toolchain (1.100.1, rustfmt, clippy)
 ├── CHARTER.md                 # Verbatim project charter (Written)
 ├── STATUS.md                  # Honest status ledger & STUB(romi) list (Written)
 ├── FEATURES.md                # Milestone feature matrix M0–M10 (Written)

@@ -316,13 +316,18 @@ test('CI workflow pins every uses: entry to a 40-char commit SHA, tests ubuntu-2
   assert.ok(formatYml.includes('workflow_dispatch:') && !formatYml.includes('push:') && !formatYml.includes('pull_request:'));
   assert.ok(formatYml.includes('contents: write'));
   assert.ok(formatYml.includes('runs-on: ubuntu-24.04'));
+  assert.ok(formatYml.includes('rust-toolchain.toml') && formatYml.includes('rustup toolchain install'));
   assert.ok(formatYml.includes('cargo fmt --all'));
   assert.ok(formatYml.includes('Apply rustfmt') && formatYml.includes('git push'));
 
   const toolchainToml = fs.readFileSync(path.join(repoRoot, 'rust-toolchain.toml'), 'utf8');
-  assert.match(toolchainToml, /channel = "\d+\.\d+\.\d+"/);
+  const channelMatch = toolchainToml.match(/channel = "(\d+)\.(\d+)\.(\d+)"/);
+  assert.ok(channelMatch, 'rust-toolchain.toml must pin an exact x.y.z version, not "stable"');
+  const minor = Number(channelMatch[2]);
+  assert.ok(Number(channelMatch[1]) > 1 || minor >= 95, `Pinned Rust version must be >= 1.95 for cargo-audit, got ${channelMatch[0]}`);
   assert.ok(toolchainToml.includes('"rustfmt"') && toolchainToml.includes('"clippy"'));
   assert.ok(ci.includes('rust-toolchain.toml'), 'ci.yml should resolve exact channel from rust-toolchain.toml');
+  assert.ok(ci.includes('rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998'), 'ci.yml must keep cargo-audit intact');
 
   const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
     scripts: Record<string, string>;
