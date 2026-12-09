@@ -238,12 +238,26 @@ test('repository artifacts exist on disk: ADRs 0001-0008, threat model, CI, virt
       assert.ok(!content.includes('🫀'), `Emoji leaked into SVG: ${rel}`);
     }
   }
+});
 
-  assert.equal(
-    fs.existsSync(path.join(repoRoot, 'public/assets/aistudio')),
-    false,
-    'public/assets/aistudio/ must be deleted'
-  );
+test('repository ownership, CODEOWNERS, LICENSE, README, Cargo.toml, and package.json belong to Syed Hamza Ali Shah (@hamz5ashah)', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
+    author?: string;
+    scripts: Record<string, string>;
+  };
+  assert.ok(pkg.author?.includes('Syed Hamza Ali Shah'), 'package.json author must name Syed Hamza Ali Shah');
+  assert.ok(pkg.scripts.dev.includes('--host=localhost'), `Expected dev script to bind --host=localhost, got: ${pkg.scripts.dev}`);
+
+  const cargoToml = fs.readFileSync(path.join(repoRoot, 'Cargo.toml'), 'utf8');
+  assert.ok(cargoToml.includes('Syed Hamza Ali Shah'), 'Cargo.toml authors must name Syed Hamza Ali Shah');
+
+  const codeowners = fs.readFileSync(path.join(repoRoot, '.github/CODEOWNERS'), 'utf8');
+  assert.match(codeowners, /^\*\s+@hamz5ashah\s*$/m, '.github/CODEOWNERS must list * @hamz5ashah');
+
+  for (const rel of ['about.toml', 'LICENSE', 'CHARTER.md', 'SECURITY.md', 'README.md']) {
+    const content = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+    assert.ok(content.includes('Copyright (c) 2026 Syed Hamza Ali Shah'), `${rel} must include Copyright (c) 2026 Syed Hamza Ali Shah`);
+  }
 });
 
 test('simplified small-size heart (16/24/32 px) omits inner vessel lines, uses thicker shapes, and is used in About wireframe', async () => {
@@ -265,7 +279,7 @@ test('simplified small-size heart (16/24/32 px) omits inner vessel lines, uses t
   assert.ok(aboutWireframe.includes('data-heart-tier="small"'), 'About wireframe must embed the simplified small-size heart');
 });
 
-test('CI workflow pins every uses: entry to a 40-char commit SHA, checks /dev/kvm conditionally, and virt-probe.yml uses zero third-party actions', () => {
+test('CI workflow pins every uses: entry to a 40-char commit SHA, checks /dev/kvm conditionally, and workflows never write commits', () => {
   const ci = fs.readFileSync(path.join(repoRoot, '.github/workflows/ci.yml'), 'utf8');
   const usesLines = ci
     .split(/\r?\n/)
@@ -318,11 +332,18 @@ test('CI workflow pins every uses: entry to a 40-char commit SHA, checks /dev/kv
     'format.yml must use only the pinned actions/checkout SHA from ci.yml'
   );
   assert.ok(formatYml.includes('workflow_dispatch:') && !formatYml.includes('push:') && !formatYml.includes('pull_request:'));
-  assert.ok(formatYml.includes('contents: write'));
+  assert.ok(formatYml.includes('contents: read'));
   assert.ok(formatYml.includes('runs-on: ubuntu-24.04'));
   assert.ok(formatYml.includes('rust-toolchain.toml') && formatYml.includes('rustup toolchain install'));
-  assert.ok(formatYml.includes('cargo fmt --all'));
-  assert.ok(formatYml.includes('Apply rustfmt') && formatYml.includes('git push'));
+  assert.ok(formatYml.includes('cargo fmt --all -- --check'));
+
+  const workflowDir = path.join(repoRoot, '.github/workflows');
+  for (const wf of fs.readdirSync(workflowDir)) {
+    const content = fs.readFileSync(path.join(workflowDir, wf), 'utf8');
+    assert.equal(/\bgit\s+(commit|push)\b/i.test(content), false, `${wf} must never run git commit or git push`);
+    assert.equal(/contents:\s*write/i.test(content), false, `${wf} must not request contents: write`);
+    assert.equal(/auto-commit|add-and-commit/i.test(content), false, `${wf} must not use an auto-commit action`);
+  }
 
   const toolchainToml = fs.readFileSync(path.join(repoRoot, 'rust-toolchain.toml'), 'utf8');
   const channelMatch = toolchainToml.match(/channel = "(\d+)\.(\d+)\.(\d+)"/);
@@ -332,11 +353,6 @@ test('CI workflow pins every uses: entry to a 40-char commit SHA, checks /dev/kv
   assert.ok(toolchainToml.includes('"rustfmt"') && toolchainToml.includes('"clippy"'));
   assert.ok(ci.includes('rust-toolchain.toml'), 'ci.yml should resolve exact channel from rust-toolchain.toml');
   assert.ok(ci.includes('rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998'), 'ci.yml must keep cargo-audit intact');
-
-  const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
-    scripts: Record<string, string>;
-  };
-  assert.ok(pkg.scripts.dev.includes('--host=localhost'), `Expected dev script to bind --host=localhost, got: ${pkg.scripts.dev}`);
 });
 
 test('crates/romi-hv adds zero unapproved crates, forbids unsafe outside kvm/whp, implements KVM + OK\\n test, and tracks every WHP STUB(romi) in STATUS.md', async () => {

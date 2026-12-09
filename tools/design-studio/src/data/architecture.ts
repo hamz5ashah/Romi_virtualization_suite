@@ -382,5 +382,5 @@ export const FORBIDDEN_LIST_AUDIT = [
   { rule: 'No KPI tiles with big numbers and no purpose, no fake charts, no lorem ipsum', status: 'Verified clean' },
   { rule: 'No bouncy/long animations or shimmer placeholders; motion strictly 80–150 ms ease-out', status: 'Verified clean' },
   { rule: 'No marketing words ("Seamless", "Supercharge", "Unleash", "Magic"), exclamation marks, or sparkles', status: 'Verified clean' },
-  { rule: 'No external font requests (zero Google Fonts); system UI + monospace stacks only', status: 'Verified clean' },
+  { rule: 'No external font requests (zero third-party font CDNs); system UI + monospace stacks only', status: 'Verified clean' },
 ];

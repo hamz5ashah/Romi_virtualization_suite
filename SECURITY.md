@@ -12,11 +12,13 @@ Romi treats every byte originating from a guest virtual machine — MMIO writes,
 - Core VMM crates enforce `#![forbid(unsafe_code)]`; unsafe FFI/hypervisor bindings are isolated to small audited crates with documented safety invariants.
 - Secrets (disk encryption keys, API tokens, vTPM seeds) are zeroized on drop, stored in locked memory, and persisted exclusively via OS key stores (DPAPI / Windows Credential Manager, Linux `libsecret`).
 
+Copyright (c) 2026 Syed Hamza Ali Shah
+
 ## Coordinated Vulnerability Disclosure
 
 If you discover a security vulnerability in Romi (especially a VM escape, sandbox bypass, privilege escalation in `romi-helper`, or memory corruption in any device/disk/network parser):
 
 1. Do not open a public issue with exploit details.
-2. Contact the owner, Syed Hamza Ali Shah, privately via the security contact published at release.
+2. Contact the owner and maintainer, Syed Hamza Ali Shah (`syedhamzaalishah31324@gmail.com`, GitHub `@hamz5ashah`), privately.
 3. Include reproduction steps, affected component (`romi-vmm`, `romi-devices`, `romi-disk`, `romi-net`, `romi-helper`, `romi-api`), and host OS details.
 4. Target acknowledgment: within 72 hours; coordinated disclosure window: 90 days.

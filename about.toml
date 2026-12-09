@@ -1,5 +1,11 @@
+# Copyright (c) 2026 Syed Hamza Ali Shah
+# Owner & Maintainer: Syed Hamza Ali Shah <syedhamzaalishah31324@gmail.com> (@hamz5ashah)
 # Optional developer metadata for the About window (Section 4).
 # Any empty field is hidden completely so no placeholder text is ever shown.
+
+copyright = "Copyright (c) 2026 Syed Hamza Ali Shah"
+owner = "Syed Hamza Ali Shah"
+maintainer = "Syed Hamza Ali Shah <syedhamzaalishah31324@gmail.com>"
 
 photo = ""
 extra_bio = ""

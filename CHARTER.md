@@ -1,6 +1,9 @@
 Romi🫀 — Master Build Prompt
 
-Project charter and build instructions for the Romi🫀 desktop virtualization suite · Owner: Syed Hamza Ali Shah · Draft 1, December 2026. Paste this at the start of an AI coding session, or save it as CHARTER.md in the repository root so it is re-read every session.
+Copyright (c) 2026 Syed Hamza Ali Shah  
+Owner & Maintainer: Syed Hamza Ali Shah (<syedhamzaalishah31324@gmail.com>, `@hamz5ashah`)
+
+Project charter and build instructions for the Romi🫀 desktop virtualization suite · Owner: Syed Hamza Ali Shah · Draft 1, December 2026. Save this as `CHARTER.md` in the repository root so it is re-read every session.
 
 1. Mission
 

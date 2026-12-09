@@ -1,14 +1,14 @@
-name: Format Rust Workspace
+name: Format Check
 
 on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   rustfmt:
-    name: Run cargo fmt --all
+    name: Check cargo fmt --all
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -17,10 +17,4 @@ jobs:
           channel="$(tr -d '\r' < rust-toolchain.toml | sed -n 's/^channel = "\(.*\)"/\1/p' | head -n 1)"
           rustup toolchain install "$channel" --component rustfmt --component clippy
           rustup default "$channel"
-      - run: cargo fmt --all
-      - run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -u
-          git diff --cached --quiet || git commit -m "Apply rustfmt"
-          git push
+      - run: cargo fmt --all -- --check
