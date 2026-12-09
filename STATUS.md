@@ -28,7 +28,7 @@
 | `M0-06` | Wireframes | 8 standalone annotated SVG wireframes + interactive review studio | **In progress** | `docs/design/wireframes/01-main-window.svg` .. `08-about-developer.svg` exported and XML-validated; remains **In progress** until Syed Hamza Ali Shah explicitly approves all 8 wireframes |
 | `M0-07` | Supply Chain | Dependency policy, `cargo-deny` rules, `package-lock.json`, `rust-toolchain.toml` (`1.100.1`), SHA-pinned CI (`ubuntu-24.04` & `windows-2025`), `format.yml`, `virt-probe.yml` | **Done (tested)** | Verified in **CI run #5 (commit `25b3d49`)** via `.github/workflows/ci.yml`: `cargo-deny`, `cargo-audit`, and CycloneDX SBOM all passed |
 | `M0-08` | Hypervisor Core | Cargo workspace & `crates/romi-hv` (`Hypervisor` trait, typed `VmExit`s, `#![forbid(unsafe_code)]` outside backends, conformance suite + `#[cfg(test)]` mock) | **Done (tested)** | Green on both `ubuntu-24.04` and `windows-2025` in **CI run #5 (commit `25b3d49`)** via `.github/workflows/ci.yml`. **The `#[cfg(test)]` in-memory mock is NOT a hypervisor backend.** |
-| `M0-09` | Hypervisor Linux | KVM backend booting tiny real-mode guest writing `"OK\n"` to COM1 (`0x3F8`) | **In progress** | KVM is available on `ubuntu-24.04` hosted runners (via the `/dev/kvm` udev permissions step). Fixed `KVM_GET_API_VERSION` explicit `0` third argument, audited all `ioctl`s in `crates/romi-hv/src/kvm.rs`, added `UnsupportedApiVersion`, and added errno names to `BackendFailure`. Remains **In progress** until a CI log shows `kvm_real_mode_guest_prints_ok_and_halts` passed (`ADR-0008` crate confirmation also pending). |
+| `M0-09` | Hypervisor Linux | KVM backend booting tiny real-mode guest writing `"OK\n"` to COM1 (`0x3F8`) | **Done (tested)** | Verified in **CI run `48307294230` (`Rust Hypervisor (ubuntu-24.04)`)** — log: `test kvm_real_mode_guest_prints_ok_and_halts ... ok` (`1 passed`). **Scope:** tiny real-mode guest writes `"OK\n"` to COM1 (`0x3F8`) and halts, on KVM, on the `ubuntu-24.04` hosted runner (with the `/dev/kvm` permissions step). **Limits:** Linux/KVM only; no Windows/WHP guest yet; no kernel boot yet (that is `M1`). |
 | `M0-10` | Hypervisor Windows | WHP backend running identical serial-port conformance guest on Windows 10/11 | **Blocked** | Blocked until owner pastes Windows `virt-probe.yml` probe result (`windows-2025`) and approves `ADR-0008`. The `#[cfg(test)]` in-memory mock is NOT a hypervisor backend. |
 
 ---
@@ -36,14 +36,14 @@
 ## CI Runs Ledger
 
 - `M0-07` & `M0-08` (`.github/workflows/ci.yml` on `ubuntu-24.04` & `windows-2025`): **Green — CI run #5 (commit `25b3d49`)** (`cargo fmt --check`, `cargo clippy -D warnings`, `cargo build`, `cargo test --workspace`, `cargo-deny`, `cargo-audit`, and CycloneDX SBOM passed on both OSes).
-- `M0-09` (`/dev/kvm` real-mode `"OK\n"` guest test via `ci.yml` on `ubuntu-24.04`): **In progress** — `/dev/kvm` udev permissions step succeeded and ran `kvm_real_mode_guest_prints_ok_and_halts`, failing with `EINVAL` in `KVM_GET_API_VERSION` (omitted 3rd arg); `ioctl` audit fix queued for CI run verification.
+- `M0-09` (`/dev/kvm` real-mode `"OK\n"` guest test via `ci.yml` on `ubuntu-24.04`): **Passed — CI run `48307294230` (`Rust Hypervisor (ubuntu-24.04)`)** — `test kvm_real_mode_guest_prints_ok_and_halts ... ok` (`1 passed`), using the `/dev/kvm` udev permissions step. Limits: Linux/KVM only; no Windows/WHP guest yet; no kernel boot yet (that is `M1`).
 - Virtualization host probe (`virt-probe.yml`): _Pending manual `workflow_dispatch` & pasted results_
 
 ---
 
 ## Open `STUB(romi)` Ledger (Charter Rule 2)
 
-Every unimplemented backend or UI surface in the repository is listed below (KVM stubs in `crates/romi-hv/src/kvm.rs` were cleared by the `M0-09` implementation; hardware verification remains gated by CI `/dev/kvm` logs):
+Every unimplemented backend or UI surface in the repository is listed below (KVM stubs in `crates/romi-hv/src/kvm.rs` were cleared by the `M0-09` implementation and verified on `/dev/kvm` in CI run `48307294230`):
 
 | Marker | Location | Milestone | Description / Blocker |
 | :--- | :--- | :--- | :--- |
