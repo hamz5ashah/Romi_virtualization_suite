@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
 use romi_hv::{
-    HostMemory, HvError, MemoryPermissions, MemoryRegion, SpecialRegs, StandardRegs,
-    validate_mapping,
+    validate_mapping, HostMemory, HvError, MemoryPermissions, MemoryRegion, SpecialRegs,
+    StandardRegs,
 };
 
 #[test]
@@ -47,7 +47,10 @@ fn validate_mapping_detects_overflow_and_overlap() {
         perms: MemoryPermissions::READ_WRITE,
     };
     let overflow_res = validate_mapping(&existing, &overflow);
-    assert!(matches!(overflow_res, Err(HvError::InvalidMemoryMapping(_))));
+    assert!(matches!(
+        overflow_res,
+        Err(HvError::InvalidMemoryMapping(_))
+    ));
 
     let adj = MemoryRegion {
         slot: 1,

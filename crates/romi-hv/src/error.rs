@@ -40,12 +40,18 @@ impl fmt::Display for HvError {
             Self::SlotAlreadyMapped(slot) => write!(f, "memory slot {slot} is already mapped"),
             Self::SlotNotMapped(slot) => write!(f, "memory slot {slot} is not mapped"),
             Self::MemoryOverlap { guest_addr, size } => {
-                write!(f, "memory range [0x{guest_addr:x}..+0x{size:x}] overlaps an existing slot")
+                write!(
+                    f,
+                    "memory range [0x{guest_addr:x}..+0x{size:x}] overlaps an existing slot"
+                )
             }
             Self::VcpuAlreadyExists(id) => write!(f, "vCPU {id} already exists"),
             Self::VcpuNotFound(id) => write!(f, "vCPU {id} was not found"),
             Self::MemoryAccessOutOfBounds { addr, size } => {
-                write!(f, "memory access of {size} byte(s) at 0x{addr:x} is out of bounds")
+                write!(
+                    f,
+                    "memory access of {size} byte(s) at 0x{addr:x} is out of bounds"
+                )
             }
             Self::PermissionDenied { addr, access } => {
                 write!(f, "guest {access} permission denied at 0x{addr:x}")

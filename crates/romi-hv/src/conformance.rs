@@ -82,7 +82,10 @@ pub fn assert_register_round_trip<H: Hypervisor>(hv: &H) {
 
     let mut vcpu = vm.create_vcpu(0).expect("create vcpu 0");
     assert_eq!(vcpu.id(), 0);
-    assert!(matches!(vm.create_vcpu(0), Err(HvError::VcpuAlreadyExists(0))));
+    assert!(matches!(
+        vm.create_vcpu(0),
+        Err(HvError::VcpuAlreadyExists(0))
+    ));
 
     let expected_regs = StandardRegs {
         rax: 0x1122_3344_5566_7788,
@@ -94,7 +97,8 @@ pub fn assert_register_round_trip<H: Hypervisor>(hv: &H) {
         rflags: 0x0002,
         ..StandardRegs::default()
     };
-    vcpu.set_regs(&expected_regs).expect("set_regs should succeed");
+    vcpu.set_regs(&expected_regs)
+        .expect("set_regs should succeed");
     assert_eq!(vcpu.get_regs().expect("get_regs"), expected_regs);
 
     let mut expected_sregs = real_mode_sregs();

@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use crate::error::{HvError, HvResult};
-use crate::memory::{HostMemory, MemoryPermissions, MemoryRegion, validate_mapping};
+use crate::memory::{validate_mapping, HostMemory, MemoryPermissions, MemoryRegion};
 use crate::regs::{SpecialRegs, StandardRegs};
 use crate::traits::{Hypervisor, IoDirection, Vcpu, VirtualMachine, VmExit};
 

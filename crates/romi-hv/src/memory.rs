@@ -55,7 +55,9 @@ impl HostMemory {
     /// Allocates a zero-initialized guest RAM backing buffer of `size` bytes.
     pub fn new_zeroed(size: usize) -> HvResult<Self> {
         if size == 0 {
-            return Err(HvError::InvalidMemoryMapping("memory size must be non-zero"));
+            return Err(HvError::InvalidMemoryMapping(
+                "memory size must be non-zero",
+            ));
         }
         Ok(Self {
             bytes: Arc::new(RwLock::new(vec![0_u8; size])),
@@ -65,7 +67,9 @@ impl HostMemory {
     /// Wraps an existing byte vector as a guest RAM backing buffer.
     pub fn from_vec(bytes: Vec<u8>) -> HvResult<Self> {
         if bytes.is_empty() {
-            return Err(HvError::InvalidMemoryMapping("memory size must be non-zero"));
+            return Err(HvError::InvalidMemoryMapping(
+                "memory size must be non-zero",
+            ));
         }
         Ok(Self {
             bytes: Arc::new(RwLock::new(bytes)),
@@ -142,7 +146,9 @@ impl MemoryRegion {
 /// any existing mapped region.
 pub fn validate_mapping(existing: &[MemoryRegion], candidate: &MemoryRegion) -> HvResult<()> {
     if candidate.size == 0 {
-        return Err(HvError::InvalidMemoryMapping("region size must be non-zero"));
+        return Err(HvError::InvalidMemoryMapping(
+            "region size must be non-zero",
+        ));
     }
     let Some(cand_end) = candidate.end_addr() else {
         return Err(HvError::InvalidMemoryMapping(
