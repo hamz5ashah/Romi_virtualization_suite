@@ -205,6 +205,11 @@ test('repository artifacts exist on disk: ADRs 0001-0007, threat model, CI, deny
     'docs/design/brand/romi-heart-color-dark.svg',
     'docs/design/brand/romi-heart-mono-light.svg',
     'docs/design/brand/romi-heart-mono-dark.svg',
+    'docs/design/brand/romi-heart-small-color-light.svg',
+    'docs/design/brand/romi-heart-small-color-dark.svg',
+    'docs/design/brand/romi-heart-small-mono-light.svg',
+    'docs/design/brand/romi-heart-small-mono-dark.svg',
+    'package-lock.json',
   ];
 
   for (const rel of requiredFiles) {
@@ -216,6 +221,53 @@ test('repository artifacts exist on disk: ADRs 0001-0007, threat model, CI, deny
       assert.ok(!content.includes('🫀'), `Emoji leaked into SVG: ${rel}`);
     }
   }
+
+  assert.equal(
+    fs.existsSync(path.join(repoRoot, 'public/assets/aistudio')),
+    false,
+    'public/assets/aistudio/ must be deleted'
+  );
+});
+
+test('simplified small-size heart (16/24/32 px) omits inner vessel lines, uses thicker shapes, and is used in About wireframe', async () => {
+  const { generateRomiHeartSvgSource, getHeartPalette } = await import('../components/RomiHeartMark');
+  const p = getHeartPalette('color-light');
+
+  for (const sz of [16, 24, 32]) {
+    const svg = generateRomiHeartSvgSource(sz, 'color-light');
+    assert.ok(svg.includes('data-heart-tier="small"'), `Expected small tier at ${sz}px`);
+    assert.equal(svg.includes(p.coronary), false, `Small heart at ${sz}px must have zero inner coronary lines`);
+    assert.ok(svg.includes('stroke-width="3.6"') && svg.includes('stroke-width="6.6"'), `Small heart at ${sz}px must use thicker strokes`);
+  }
+
+  const detailed = generateRomiHeartSvgSource(64, 'color-light');
+  assert.ok(detailed.includes('data-heart-tier="detailed"'), 'Expected detailed tier at 64px');
+  assert.ok(detailed.includes(p.coronary), 'Detailed heart should include inner coronary vessel lines');
+
+  const aboutWireframe = fs.readFileSync(path.join(repoRoot, 'docs/design/wireframes/08-about-developer.svg'), 'utf8');
+  assert.ok(aboutWireframe.includes('data-heart-tier="small"'), 'About wireframe must embed the simplified small-size heart');
+});
+
+test('GitHub Actions workflow pins every uses: entry to a 40-char commit SHA and dev script binds localhost', () => {
+  const ci = fs.readFileSync(path.join(repoRoot, '.github/workflows/ci.yml'), 'utf8');
+  const usesLines = ci
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith('uses:') || l.startsWith('- uses:'));
+
+  assert.ok(usesLines.length >= 6, 'Expected at least 6 GitHub Actions uses: entries');
+  for (const line of usesLines) {
+    assert.match(
+      line,
+      /uses:\s+[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[0-9a-f]{40}(\s+#.*)?$/,
+      `GitHub Action must be pinned to a 40-char commit SHA: ${line}`
+    );
+  }
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
+    scripts: Record<string, string>;
+  };
+  assert.ok(pkg.scripts.dev.includes('--host=localhost'), `Expected dev script to bind --host=localhost, got: ${pkg.scripts.dev}`);
 });
 
 test('zero hardcoded hex colors remain in design-studio components and views', () => {

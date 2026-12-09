@@ -51,7 +51,7 @@ export function AboutPreviewView({ theme }: AboutPreviewViewProps) {
             style={{ backgroundColor: 'var(--romi-bg-subtle)', borderColor: 'var(--romi-border)', color: 'var(--romi-text-primary)' }}
           >
             <div className="flex items-center gap-2">
-              <RomiHeartMark size={16} variant={heartVariant} />
+              <RomiHeartMark size={16} variant={heartVariant} detail="small" />
               <span className="font-medium">About the Developer</span>
             </div>
             <span className="text-[11px] font-mono-romi" style={{ color: 'var(--romi-text-muted)' }}>
@@ -85,7 +85,7 @@ export function AboutPreviewView({ theme }: AboutPreviewViewProps) {
 
               <div>
                 <div className="flex items-center gap-2">
-                  <RomiHeartMark size={18} variant={heartVariant} />
+                  <RomiHeartMark size={24} variant={heartVariant} detail="small" />
                   <h3 className="text-[16px] font-semibold" style={{ color: 'var(--romi-text-primary)' }}>
                     {DEVELOPER_FIXED.name}
                   </h3>

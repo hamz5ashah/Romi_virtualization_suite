@@ -40,8 +40,13 @@ for (const item of EXPORTS) {
 
 const HEART_VARIANTS: HeartVariant[] = ['color-light', 'color-dark', 'mono-light', 'mono-dark'];
 for (const variant of HEART_VARIANTS) {
-  const svg = `<?xml version="1.0" encoding="UTF-8"?>\n${generateRomiHeartSvgSource(512, variant)}\n`;
-  fs.writeFileSync(path.join(brandDir, `romi-heart-${variant}.svg`), svg, 'utf8');
+  const detailedSvg = `<?xml version="1.0" encoding="UTF-8"?>\n${generateRomiHeartSvgSource(512, variant, 'detailed')}\n`;
+  fs.writeFileSync(path.join(brandDir, `romi-heart-${variant}.svg`), detailedSvg, 'utf8');
+
+  const smallSvg = `<?xml version="1.0" encoding="UTF-8"?>\n${generateRomiHeartSvgSource(24, variant, 'small')}\n`;
+  fs.writeFileSync(path.join(brandDir, `romi-heart-small-${variant}.svg`), smallSvg, 'utf8');
 }
 
-console.log(`Exported ${EXPORTS.length} standalone SVG wireframes to docs/design/wireframes/ and ${HEART_VARIANTS.length} brand marks to docs/design/brand/`);
+console.log(
+  `Exported ${EXPORTS.length} standalone SVG wireframes to docs/design/wireframes/ and ${HEART_VARIANTS.length * 2} brand marks (detailed + small) to docs/design/brand/`
+);

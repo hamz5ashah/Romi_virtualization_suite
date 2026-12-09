@@ -171,18 +171,18 @@ export function BrandIconsView() {
                   <RomiHeartMark size={sz} variant={selectedVariant} className={pulseOptIn ? 'romi-heart-pulse' : ''} />
                 </div>
                 <span className="text-[11px] font-mono-romi" style={{ color: 'var(--romi-text-muted)' }}>
-                  {sz} × {sz}
+                  {sz} × {sz} · {sz <= 32 ? 'small' : 'full'}
                 </span>
               </div>
             ))}
           </div>
 
-          <div className="text-[12px] max-w-[420px] space-y-1" style={{ color: 'var(--romi-text-secondary)' }}>
+          <div className="text-[12px] max-w-[440px] space-y-1" style={{ color: 'var(--romi-text-secondary)' }}>
             <div className="font-medium" style={{ color: 'var(--romi-text-primary)' }}>
-              Usage restraint rules (Section 10)
+              Optical tiers &amp; usage restraint (Section 10)
             </div>
-            <div>- Shown in app icon, splash/About mark, system tray, and window badge only.</div>
-            <div>- Simplified single coronary stroke at &lt;= 20 px for crisp tray legibility.</div>
+            <div>- Small tier (16 / 24 / 32 px): simplified silhouette with thicker shapes and zero inner vessel lines, used in UI chrome, tray icons, and the About wireframe.</div>
+            <div>- Detailed tier (48 / 64 / 512 px): full anatomical heart exported to docs/design/brand/romi-heart-*.svg.</div>
             <div>- Heartbeat pulse is disabled by default and strictly opt-in in Preferences.</div>
           </div>
         </div>

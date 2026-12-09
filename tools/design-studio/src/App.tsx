@@ -85,7 +85,7 @@ export default function App() {
 
   const navItems: Array<{ id: SectionId; label: string; icon: RomiIconName; meta: string }> = [
     { id: 'wireframes', label: 'Wireframes', icon: 'wireframe', meta: `${approvalSummary.approved}/${approvalSummary.total}` },
-    { id: 'brand', label: 'Brand & Icons', icon: 'brand', meta: '4 SVGs' },
+    { id: 'brand', label: 'Brand & Icons', icon: 'brand', meta: '8 SVGs' },
     { id: 'tokens', label: 'Design Tokens', icon: 'tokens', meta: 'AA + 3:1' },
     { id: 'architecture', label: 'Architecture & ADRs', icon: 'architecture', meta: `${M0_ADRS.length} ADRs` },
     { id: 'threat-model', label: 'Threat Model v1', icon: 'shield', meta: 'v1.md' },
@@ -145,7 +145,7 @@ export default function App() {
         style={{ backgroundColor: 'var(--romi-bg-surface)', borderColor: 'var(--romi-border)' }}
       >
         <div className="flex items-center gap-2 min-w-0">
-          <RomiHeartMark size={20} variant={heartVariant} />
+          <RomiHeartMark size={20} variant={heartVariant} detail="small" />
           <span className="text-[13.5px] font-semibold tracking-tight whitespace-nowrap">Romi</span>
           <span className="text-[12px] truncate" style={{ color: 'var(--romi-text-muted)' }}>
             M0 Design Studio · tools/design-studio/

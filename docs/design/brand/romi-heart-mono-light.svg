@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 64 64" fill="none" role="img" aria-label="Romi anatomical heart mark">
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 64 64" fill="none" role="img" aria-label="Romi anatomical heart mark" data-heart-tier="detailed">
   <path d="M22 18V10.5C22 9.1 23.1 8 24.5 8H28.5V17" fill="#3B3E45" stroke="#16171A" stroke-width="2.2" stroke-linejoin="round"/>
   <path d="M31 20V13.5C31 9.4 34.4 6.5 38.5 6.5C42.6 6.5 45.5 9.6 45.5 13.8V19" stroke="#1E1F22" stroke-width="4.4" stroke-linecap="round"/>
   <path d="M35 8V5M39 7V4M43 8.5V5.5" stroke="#16171A" stroke-width="2" stroke-linecap="round"/>

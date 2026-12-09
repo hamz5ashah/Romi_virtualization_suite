@@ -13,10 +13,11 @@ jobs:
     name: Design Tokens, Wireframes & Studio Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
+          cache: npm
       - run: npm ci
       - run: npm run generate:tokens
       - run: npm run generate:wireframes
@@ -29,7 +30,7 @@ jobs:
     name: cargo-deny, cargo-audit & CycloneDX SBOM
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Check Cargo workspace presence
         id: cargo_check
         run: |
@@ -41,8 +42,9 @@ jobs:
           fi
       - name: Install Rust toolchain
         if: steps.cargo_check.outputs.exists == 'true'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
+          toolchain: stable
           components: rustfmt, clippy
       - name: Run rustfmt & clippy
         if: steps.cargo_check.outputs.exists == 'true'
@@ -51,12 +53,12 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
       - name: Run cargo-deny (licenses, bans, advisories, sources)
         if: steps.cargo_check.outputs.exists == 'true'
-        uses: EmbarkStudios/cargo-deny-action@v2
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           arguments: --config tools/deny.toml check all
       - name: Run cargo-audit
         if: steps.cargo_check.outputs.exists == 'true'
-        uses: rustsec/audit-check@v2
+        uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
       - name: Generate CycloneDX SBOM
@@ -66,7 +68,7 @@ jobs:
           cargo cyclonedx --format json --override-filename romi-sbom
       - name: Upload CycloneDX SBOM artifact
         if: steps.cargo_check.outputs.exists == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: romi-cyclonedx-sbom
           path: "**/romi-sbom*.json"

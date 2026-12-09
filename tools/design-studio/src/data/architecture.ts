@@ -176,7 +176,7 @@ export const M0_ADRS: AdrEntry[] = [
     securityImpact:
       'Option 1 brokers read-only handles from romid to AppContainer romi-vmm; Option 2 decrypts and verifies BLAKE3 tags in memory with zero plaintext disk writes.',
     consequences: [
-      '4-phase native Windows 11 + WHP prototype plan scheduled in crates/romi-bench: (1) WHvMapGpaRange churn microbench, (2) FILE_MAP_COPY CoW sharing verification, (3) 32 MiB hot-set pre-map + background hydration, (4) < 1 s / < 2 s go/no-go gate.',
+      '5-step native Windows 11 + WHP prototype plan in crates/romi-bench: Test 1 first checks whether WHvMapGpaRange pins or commits file-backed pages at map time (pass/disqualify gate for Option 1), followed by FILE_MAP_COPY CoW sharing, WHvMapGpaRange churn microbench, 32 MiB hot-set pre-map + hydration, and the < 1 s / < 2 s Section 8 gate.',
     ],
   },
 ];

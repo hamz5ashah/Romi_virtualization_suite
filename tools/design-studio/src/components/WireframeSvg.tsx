@@ -1,4 +1,5 @@
 import { FONT_STACKS, THEME_PALETTES, type ThemeMode } from '../generated/tokens';
+import { RomiHeartPaths } from './RomiHeartMark';
 
 interface WireframeSvgProps {
   id: string;
@@ -91,7 +92,7 @@ export function getWireframeCallouts(id: string): Callout[] {
       ];
     case 'about':
       return [
-        { n: 1, x: 520, y: 98, label: 'Small custom vector Romi heart mark (never emoji font)' },
+        { n: 1, x: 520, y: 98, label: 'Simplified small-size vector Romi heart mark (16/24/32 px: thicker shapes, no inner vessel lines, never emoji)' },
         { n: 2, x: 520, y: 150, label: 'Plain initials monogram ("SS") or supplied photo — never AI-generated avatar' },
         { n: 3, x: 650, y: 214, label: 'Exact Section 4 name, headline, and verbatim bio — zero product description or version text' },
         { n: 4, x: 650, y: 340, label: 'Optional about.toml fields: completely hidden when empty (no placeholder text, no cards, no badges)' },
@@ -928,15 +929,15 @@ export function WireframeSvg({
           <g>
             <rect x="200" y="42" width="520" height="456" rx="3" fill={t.bgSurface} stroke={t.controlBorder} />
             <rect x="200" y="42" width="520" height="28" fill={t.bgSubtle} stroke={t.border} />
-            <text x="214" y="60" fontSize="11.5" fontWeight="600" fill={t.textPrimary} fontFamily={fontUi}>
+            <g transform="translate(210, 48) scale(0.25)">
+              <RomiHeartPaths variant={theme === 'light' ? 'color-light' : 'color-dark'} small={true} />
+            </g>
+            <text x="232" y="60" fontSize="11.5" fontWeight="600" fill={t.textPrimary} fontFamily={fontUi}>
               About
             </text>
 
-            <g transform="translate(448, 86) scale(0.38)">
-              <path
-                d="M18.5 23.5C15.8 27.6 15.5 34.4 18.8 41.2C22.2 48.1 29.4 54.4 36.2 57.5C38.4 58.5 40.9 57.4 42.3 55.4C47.8 47.6 50.8 39.2 49.4 30.8C48.4 24.7 44.6 20.6 39.6 19.6C35.8 18.9 32.5 20.6 30.4 22.8C27.5 19.8 21.8 18.6 18.5 23.5Z"
-                fill={t.accent}
-              />
+            <g transform="translate(446, 84) scale(0.4375)">
+              <RomiHeartPaths variant={theme === 'light' ? 'color-light' : 'color-dark'} small={true} />
             </g>
 
             <rect x="434" y="124" width="52" height="52" rx="3" fill={t.bgSubtle} stroke={t.controlBorder} />
