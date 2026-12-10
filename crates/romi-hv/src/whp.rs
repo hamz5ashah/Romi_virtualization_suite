@@ -48,8 +48,7 @@ type FnWHvSetPartitionProperty = unsafe extern "system" fn(
     u32,
 ) -> HRESULT;
 type FnWHvSetupPartition = unsafe extern "system" fn(Hypervisor::WHV_PARTITION_HANDLE) -> HRESULT;
-type FnWHvDeletePartition =
-    unsafe extern "system" fn(Hypervisor::WHV_PARTITION_HANDLE) -> HRESULT;
+type FnWHvDeletePartition = unsafe extern "system" fn(Hypervisor::WHV_PARTITION_HANDLE) -> HRESULT;
 type FnWHvMapGpaRange = unsafe extern "system" fn(
     Hypervisor::WHV_PARTITION_HANDLE,
     *const c_void,
@@ -121,6 +120,12 @@ fn last_win32_error_i32() -> i32 {
 
 #[derive(Debug)]
 struct WinHvModule(Foundation::HMODULE);
+
+// SAFETY: The handle is a process-wide module token. It is only passed to `GetProcAddress` and
+// `FreeLibrary`, which may be called from any thread.
+unsafe impl Send for WinHvModule {}
+// SAFETY: The handle is never mutated through a shared reference, so sharing it is sound.
+unsafe impl Sync for WinHvModule {}
 
 impl WinHvModule {
     fn load() -> HvResult<Self> {
@@ -404,6 +409,19 @@ fn table_value(dt: &DescriptorTable) -> Hypervisor::WHV_REGISTER_VALUE {
     }
 }
 
+/// Length in bytes of the instruction that caused a VM exit.
+///
+/// `WHV_VP_EXIT_CONTEXT.InstructionLength` is the low 4 bits of the byte that follows the 16-bit
+/// `ExecutionState` field (byte offset 2). The `InstructionByteCount` field inside the per-exit
+/// contexts is only the number of pre-fetched instruction bytes, so it must not be used to
+/// advance RIP.
+fn exit_instruction_length(vp: &Hypervisor::WHV_VP_EXIT_CONTEXT) -> u64 {
+    // SAFETY: `WHV_VP_EXIT_CONTEXT` is a `repr(C)` struct of 40 bytes, so reading byte 2 stays in
+    // bounds of the referenced value.
+    let byte = unsafe { ptr::from_ref(vp).cast::<u8>().add(2).read() };
+    u64::from(byte & 0x0F)
+}
+
 /// Windows Hypervisor Platform backend (`WinHvPlatform.dll`).
 ///
 /// `unsafe` FFI is permitted only inside this module and [`crate::kvm`].
@@ -451,7 +469,7 @@ impl HvTrait for WhpHypervisor {
             return Err(whp_backend_err!("WHvCreatePartition", create_hr));
         }
 
-        let mut inner = WhpPartitionInner {
+        let inner = WhpPartitionInner {
             api: Arc::clone(&self.api),
             partition,
             slots: BTreeMap::new(),
@@ -717,10 +735,11 @@ impl Vcpu for WhpVcpu {
             Hypervisor::WHvRunVpExitReasonX64IoPortAccess => {
                 // SAFETY: `ExitReason == WHvRunVpExitReasonX64IoPortAccess` activates `IoPortAccess`.
                 let io_ctx = unsafe { exit_ctx.Anonymous.IoPortAccess };
-                if io_ctx.InstructionByteCount == 0 {
+                let insn_len = exit_instruction_length(&exit_ctx.VpContext);
+                if insn_len == 0 {
                     return Err(HvError::BackendFailure {
                         code: -1,
-                        context: "zero InstructionByteCount in WHvRunVirtualProcessor",
+                        context: "zero VpContext.InstructionLength in WHvRunVirtualProcessor",
                     });
                 }
                 // SAFETY: `AccessInfo.AsUINT32` exposes the packed 32-bit I/O access bitfields.
@@ -737,10 +756,7 @@ impl Vcpu for WhpVcpu {
                     }
                 };
 
-                let next_rip = exit_ctx
-                    .VpContext
-                    .Rip
-                    .wrapping_add(u64::from(io_ctx.InstructionByteCount));
+                let next_rip = exit_ctx.VpContext.Rip.wrapping_add(insn_len);
                 self.advance_rip(next_rip)?;
 
                 if is_write {
@@ -770,11 +786,9 @@ impl Vcpu for WhpVcpu {
                 // SAFETY: `AccessInfo.AsUINT32` holds `AccessType` in bits 0..2 (`1` = write).
                 let access_raw = unsafe { mem_ctx.AccessInfo.AsUINT32 };
                 let is_write = (access_raw & 0x3) == 1;
-                if mem_ctx.InstructionByteCount > 0 {
-                    let next_rip = exit_ctx
-                        .VpContext
-                        .Rip
-                        .wrapping_add(u64::from(mem_ctx.InstructionByteCount));
+                let insn_len = exit_instruction_length(&exit_ctx.VpContext);
+                if insn_len > 0 {
+                    let next_rip = exit_ctx.VpContext.Rip.wrapping_add(insn_len);
                     self.advance_rip(next_rip)?;
                 }
                 Ok(VmExit::Mmio {
