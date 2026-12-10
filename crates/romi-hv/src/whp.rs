@@ -343,12 +343,7 @@ fn pack_segment_attributes(seg: &SegmentReg) -> u16 {
         | (u16::from(seg.g) << 15)
 }
 
-fn unpack_segment_attributes(
-    attrs: u16,
-    base: u64,
-    limit: u32,
-    selector: u16,
-) -> SegmentReg {
+fn unpack_segment_attributes(attrs: u16, base: u64, limit: u32, selector: u16) -> SegmentReg {
     SegmentReg {
         base,
         limit,
