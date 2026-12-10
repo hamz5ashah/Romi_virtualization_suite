@@ -38,7 +38,7 @@
 - `M0-07` & `M0-08` (`.github/workflows/ci.yml` on `ubuntu-24.04` & `windows-2025`): **Green — CI run #5 (commit `25b3d49`)** (`cargo fmt --check`, `cargo clippy -D warnings`, `cargo build`, `cargo test --workspace`, `cargo-deny`, `cargo-audit`, and CycloneDX SBOM passed on both OSes; awaiting pasted current green run URL for post-`cc7877d` changes).
 - `M0-09` (`/dev/kvm` real-mode `"OK\n"` guest test via `ci.yml` on `ubuntu-24.04`): **In progress** — Historical run `48307294230` logged `test kvm_real_mode_guest_prints_ok_and_halts ... ok` (`1 passed`) before `GUEST OUTPUT: "OK\n"` output was added; requires a fresh linked CI run showing both `/dev/kvm` diagnostics and `GUEST OUTPUT: "OK\n"`.
 - `M0-10` (WHP real-mode `"OK\n"` guest test via `ci.yml` on `windows-2025`): **In progress** — Historical run `48472588039` (`cc7877d`) logged `test whp_real_mode_guest_prints_ok_and_halts ... ok` before `ROMI_REQUIRE_HV=1` and `GUEST OUTPUT: "OK\n"` were added; requires a fresh linked CI run with `ROMI_REQUIRE_HV=1` showing both the diagnostic probe result and `GUEST OUTPUT: "OK\n"` (or marks `M0-10` **Blocked** if WHP is absent on `windows-2025`).
-- Virtualization host probe (`virt-probe.yml`): _Awaiting pasted `virt-probe` run link and verbatim probe output from owner (no `virt-probe` run ID or output has been pasted into this session)._
+- Virtualization host probe (`virt-probe.yml`): **Run `48203885262`** (`https://github.com/hamz5ashah/Romi_virtualization_suite/actions/runs/48203885262`) — _awaiting verbatim Linux and Windows probe output pastes (placeholders `[paste]` were left unfilled)._
 
 ---
 
