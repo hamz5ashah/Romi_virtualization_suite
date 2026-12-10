@@ -12,6 +12,7 @@ All core components (VMM, device models, `.rvd` disk format and storage engine, 
 | Audited Cryptography | AES-256-XTS, Argon2id, BLAKE3 | MIT / Apache-2.0 / CC0 | Pinned & vendored |
 | zstd | `.rvd` cluster compression | BSD-3-Clause | Pinned & vendored |
 | Rust std + audited crate allow-list | Core VMM, daemon, CLI, agent | MIT / Apache-2.0 / BSD | Enforced by `cargo-deny` & `cargo-audit` |
+| `libc` (`0.2`, `ADR-0008` Option K1) | Linux KVM `ioctl`/`open`/`mmap` backend (`crates/romi-hv`, `cfg(target_os = "linux")`; interim `Option K3` inline FFI active pending `K1` switch) | MIT OR Apache-2.0 | `cfg(target_os = "linux")` only; pinned via `Cargo.lock` once enabled |
 | `windows-sys` (`0.59`, `Win32_Foundation`, `Win32_System_Hypervisor`, `Win32_System_LibraryLoader`) | Windows WHP backend (`crates/romi-hv`, `cfg(target_os = "windows")`, `ADR-0008` Option W1) | MIT OR Apache-2.0 | Pinned via `Cargo.lock`; runtime-loaded `WinHvPlatform.dll` |
 | OS & Kernel APIs | KVM, WHP, `io_uring`, IOCP, WASAPI, PipeWire | OS-provided | Direct FFI / syscalls |
 

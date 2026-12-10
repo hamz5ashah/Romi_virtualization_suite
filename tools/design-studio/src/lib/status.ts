@@ -236,9 +236,9 @@ export const STATUS_ITEMS: StatusItem[] = [
     milestone: 'M0',
     area: 'Hypervisor Linux',
     title: 'KVM backend running tiny real-mode guest writing "OK\\n" to COM1 (0x3F8)',
-    status: 'Done (tested)',
-    acceptanceTest: 'Hardware test boots payload on /dev/kvm in CI and captures exact bytes b"OK\\n" + VmExit::Hlt.',
-    notes: 'Verified in CI run 48307294230 (ubuntu-24.04): test kvm_real_mode_guest_prints_ok_and_halts ... ok (1 passed). Limits: Linux/KVM only; no Windows/WHP guest yet; no kernel boot yet (that is M1).',
+    status: 'In progress',
+    acceptanceTest: 'Linked CI run shows /dev/kvm diagnostic output and GUEST OUTPUT: "OK\\n" + VmExit::Hlt.',
+    notes: 'Historical CI run 48307294230 passed before GUEST OUTPUT: "OK\\n" logging was added; remains In progress until a linked CI run shows both diagnostic and GUEST OUTPUT lines.',
   },
   {
     id: 'M0-10',
@@ -246,8 +246,8 @@ export const STATUS_ITEMS: StatusItem[] = [
     area: 'Hypervisor Windows',
     title: 'WHP backend running identical serial-port guest ("OK\\n" to COM1) on Windows 10/11',
     status: 'In progress',
-    acceptanceTest: 'Same real-mode COM1 guest runs and passes on windows-2025 / Windows 10/11 with WHP active.',
-    notes: 'Implemented in crates/romi-hv/src/whp.rs (windows-sys, ADR-0008 Option W1) and tests/whp_guest.rs. Becomes Done only when a CI log shows whp_real_mode_guest_prints_ok_and_halts actually ran and passed (stays Blocked if SKIPPED). Test-only mock is not a backend.',
+    acceptanceTest: 'Linked CI run with ROMI_REQUIRE_HV=1 shows HypervisorPlatform/WHvGetCapability diagnostic output and GUEST OUTPUT: "OK\\n" + VmExit::Hlt.',
+    notes: 'Historical CI run 48472588039 (cc7877d) predates ROMI_REQUIRE_HV=1 panic enforcement and GUEST OUTPUT logging. Turns Done only with diagnostic + GUEST OUTPUT evidence, or Blocked if WHP is absent on windows-2025.',
   },
   {
     id: 'M1-01',
@@ -347,6 +347,18 @@ export const STUB_LEDGER: StubEntry[] = [
     location: 'ui/README.md (held at M0-06 wireframe approval gate)',
     milestone: 'M2',
     blocker: 'Wireframes require explicit owner approval; Qt 6 toolchain built via native CI.',
+  },
+  {
+    marker: 'STUB(romi):hv-whp-mmio-size',
+    location: 'crates/romi-hv/src/whp.rs (WHvRunVpExitReasonMemoryAccess)',
+    milestone: 'M1',
+    blocker: 'Returns fixed size: 1 without decoding exit InstructionBytes.',
+  },
+  {
+    marker: 'STUB(romi):hv-whp-mmio-value',
+    location: 'crates/romi-hv/src/whp.rs (WHvRunVpExitReasonMemoryAccess)',
+    milestone: 'M1',
+    blocker: 'Returns fixed value: 0 without decoding guest write operand.',
   },
 ];
 

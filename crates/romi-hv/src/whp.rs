@@ -794,7 +794,9 @@ impl Vcpu for WhpVcpu {
                 Ok(VmExit::Mmio {
                     is_write,
                     addr: mem_ctx.Gpa,
+                    // STUB(romi):hv-whp-mmio-size fixed size; M1 decodes InstructionBytes
                     size: 1,
+                    // STUB(romi):hv-whp-mmio-value fixed value; M1 decodes write operand
                     value: 0,
                 })
             }

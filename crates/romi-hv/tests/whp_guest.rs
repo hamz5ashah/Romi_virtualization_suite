@@ -10,17 +10,22 @@ fn whp_real_mode_guest_prints_ok_and_halts() {
 
     const COM1_DATA: u16 = 0x03F8;
 
+    let require_hv = std::env::var("ROMI_REQUIRE_HV").as_deref() == Ok("1");
     match WhpHypervisor::probe_hypervisor_present() {
         Ok(true) => {}
         Ok(false) => {
-            println!(
-                "SKIPPED: WHP not available on windows-2025 runner \
-                 (WHvGetCapability(WHvCapabilityCodeHypervisorPresent) reported false)"
-            );
+            let reason = "WHvGetCapability(WHvCapabilityCodeHypervisorPresent) reported false";
+            if require_hv {
+                panic!("ROMI_REQUIRE_HV=1 set, but WHP is unavailable: {reason}");
+            }
+            eprintln!("SKIPPED: WHP not available on windows-2025 runner ({reason})");
             return;
         }
         Err(err) => {
-            println!("SKIPPED: WHP not available on windows-2025 runner ({err})");
+            if require_hv {
+                panic!("ROMI_REQUIRE_HV=1 set, but WHP is unavailable: {err}");
+            }
+            eprintln!("SKIPPED: WHP not available on windows-2025 runner ({err})");
             return;
         }
     }
@@ -92,4 +97,6 @@ fn whp_real_mode_guest_prints_ok_and_halts() {
 
     assert!(halted, "vCPU must stop on VmExit::Hlt");
     assert_eq!(serial_out, b"OK\n");
+    let out = String::from_utf8_lossy(&serial_out);
+    eprintln!("GUEST OUTPUT: {out:?}");
 }

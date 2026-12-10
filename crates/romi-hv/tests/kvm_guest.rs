@@ -78,6 +78,8 @@ fn kvm_real_mode_guest_prints_ok_and_halts() {
 
     assert!(halted, "vCPU must stop on VmExit::Hlt");
     assert_eq!(serial_out, b"OK\n");
+    let out = String::from_utf8_lossy(&serial_out);
+    eprintln!("GUEST OUTPUT: {out:?}");
 }
 
 #[cfg(target_os = "linux")]

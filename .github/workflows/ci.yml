@@ -119,19 +119,13 @@ jobs:
           } catch {
               Write-Output "WHvGetCapability(WHvCapabilityCodeHypervisorPresent) probe failed: $($_.Exception.Message)"
           }
-      - name: Run WHP COM1 guest test (reports SKIPPED if unavailable on windows-2025)
+      - name: Run WHP COM1 guest test (requires WHP via ROMI_REQUIRE_HV=1)
         if: matrix.os == 'windows-2025'
         shell: pwsh
+        env:
+          ROMI_REQUIRE_HV: "1"
         run: |
-          $output = & cargo test --workspace --test whp_guest -- --nocapture 2>&1
-          $exitCode = $LASTEXITCODE
-          $output | ForEach-Object { Write-Output $_ }
-          if ($exitCode -ne 0) {
-            exit $exitCode
-          }
-          if ($output -match 'SKIPPED:') {
-            Write-Output "WHP guest test reported SKIPPED on windows-2025; M0-10 stays Blocked (skipped test is never reported as passed)."
-          }
+          cargo test --workspace --test whp_guest -- --nocapture
 
   supply-chain-and-sbom:
     name: cargo-deny, cargo-audit & CycloneDX SBOM
