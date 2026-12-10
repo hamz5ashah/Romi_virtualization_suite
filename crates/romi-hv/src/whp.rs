@@ -6,6 +6,7 @@ use std::mem::{size_of, transmute, zeroed};
 use std::ptr;
 use std::sync::{Arc, Mutex};
 
+use windows_sys::core::HRESULT;
 use windows_sys::Win32::Foundation;
 use windows_sys::Win32::System::Hypervisor;
 use windows_sys::Win32::System::LibraryLoader;
@@ -30,58 +31,54 @@ const HR_WHV_E_GPA_RANGE_NOT_FOUND_CODE: i32 = 0x8037_0305_u32 as i32;
 
 const GP_REG_COUNT: usize = 18;
 const SREG_COUNT: usize = 16;
+const NULL_PARTITION: Hypervisor::WHV_PARTITION_HANDLE = 0;
 
 type FnWHvGetCapability = unsafe extern "system" fn(
     Hypervisor::WHV_CAPABILITY_CODE,
     *mut c_void,
     u32,
     *mut u32,
-) -> Foundation::HRESULT;
+) -> HRESULT;
 type FnWHvCreatePartition =
-    unsafe extern "system" fn(*mut Hypervisor::WHV_PARTITION_HANDLE) -> Foundation::HRESULT;
+    unsafe extern "system" fn(*mut Hypervisor::WHV_PARTITION_HANDLE) -> HRESULT;
 type FnWHvSetPartitionProperty = unsafe extern "system" fn(
     Hypervisor::WHV_PARTITION_HANDLE,
     Hypervisor::WHV_PARTITION_PROPERTY_CODE,
     *const c_void,
     u32,
-) -> Foundation::HRESULT;
-type FnWHvSetupPartition =
-    unsafe extern "system" fn(Hypervisor::WHV_PARTITION_HANDLE) -> Foundation::HRESULT;
+) -> HRESULT;
+type FnWHvSetupPartition = unsafe extern "system" fn(Hypervisor::WHV_PARTITION_HANDLE) -> HRESULT;
 type FnWHvDeletePartition =
-    unsafe extern "system" fn(Hypervisor::WHV_PARTITION_HANDLE) -> Foundation::HRESULT;
+    unsafe extern "system" fn(Hypervisor::WHV_PARTITION_HANDLE) -> HRESULT;
 type FnWHvMapGpaRange = unsafe extern "system" fn(
     Hypervisor::WHV_PARTITION_HANDLE,
     *const c_void,
     u64,
     u64,
     Hypervisor::WHV_MAP_GPA_RANGE_FLAGS,
-) -> Foundation::HRESULT;
+) -> HRESULT;
 type FnWHvUnmapGpaRange =
-    unsafe extern "system" fn(Hypervisor::WHV_PARTITION_HANDLE, u64, u64) -> Foundation::HRESULT;
+    unsafe extern "system" fn(Hypervisor::WHV_PARTITION_HANDLE, u64, u64) -> HRESULT;
 type FnWHvCreateVirtualProcessor =
-    unsafe extern "system" fn(Hypervisor::WHV_PARTITION_HANDLE, u32, u32) -> Foundation::HRESULT;
+    unsafe extern "system" fn(Hypervisor::WHV_PARTITION_HANDLE, u32, u32) -> HRESULT;
 type FnWHvDeleteVirtualProcessor =
-    unsafe extern "system" fn(Hypervisor::WHV_PARTITION_HANDLE, u32) -> Foundation::HRESULT;
-type FnWHvRunVirtualProcessor = unsafe extern "system" fn(
-    Hypervisor::WHV_PARTITION_HANDLE,
-    u32,
-    *mut c_void,
-    u32,
-) -> Foundation::HRESULT;
+    unsafe extern "system" fn(Hypervisor::WHV_PARTITION_HANDLE, u32) -> HRESULT;
+type FnWHvRunVirtualProcessor =
+    unsafe extern "system" fn(Hypervisor::WHV_PARTITION_HANDLE, u32, *mut c_void, u32) -> HRESULT;
 type FnWHvGetVirtualProcessorRegisters = unsafe extern "system" fn(
     Hypervisor::WHV_PARTITION_HANDLE,
     u32,
     *const Hypervisor::WHV_REGISTER_NAME,
     u32,
     *mut Hypervisor::WHV_REGISTER_VALUE,
-) -> Foundation::HRESULT;
+) -> HRESULT;
 type FnWHvSetVirtualProcessorRegisters = unsafe extern "system" fn(
     Hypervisor::WHV_PARTITION_HANDLE,
     u32,
     *const Hypervisor::WHV_REGISTER_NAME,
     u32,
     *const Hypervisor::WHV_REGISTER_VALUE,
-) -> Foundation::HRESULT;
+) -> HRESULT;
 
 macro_rules! whp_status_context {
     ($op:literal, $code:expr) => {
@@ -147,7 +144,7 @@ impl Drop for WinHvModule {
         if !self.0.is_null() {
             // SAFETY: `self.0` was returned by `LoadLibraryW` and is owned solely by `WinHvModule`.
             unsafe {
-                LibraryLoader::FreeLibrary(self.0);
+                Foundation::FreeLibrary(self.0);
             }
             self.0 = ptr::null_mut();
         }
@@ -447,7 +444,7 @@ impl HvTrait for WhpHypervisor {
     }
 
     fn create_vm(&self) -> HvResult<Self::Vm> {
-        let mut partition: Hypervisor::WHV_PARTITION_HANDLE = ptr::null_mut();
+        let mut partition: Hypervisor::WHV_PARTITION_HANDLE = NULL_PARTITION;
         // SAFETY: `partition` is writable stack storage receiving the new WHP partition handle.
         let create_hr = unsafe { (self.api.create_partition)(&mut partition) };
         if create_hr < 0 {
@@ -510,7 +507,7 @@ struct WhpPartitionInner {
 
 impl Drop for WhpPartitionInner {
     fn drop(&mut self) {
-        if !self.partition.is_null() {
+        if self.partition != NULL_PARTITION {
             for mapped in self.slots.values() {
                 if let Ok(size_u64) = u64::try_from(mapped.region.size) {
                     // SAFETY: `self.partition` is still open and this slot was previously mapped.
@@ -531,7 +528,7 @@ impl Drop for WhpPartitionInner {
             unsafe {
                 (self.api.delete_partition)(self.partition);
             }
-            self.partition = ptr::null_mut();
+            self.partition = NULL_PARTITION;
         }
         self.vcpu_ids.clear();
         self.slots.clear();
@@ -664,7 +661,7 @@ pub struct WhpVcpu {
 impl Drop for WhpVcpu {
     fn drop(&mut self) {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if !guard.partition.is_null() && guard.vcpu_ids.remove(&self.id) {
+        if guard.partition != NULL_PARTITION && guard.vcpu_ids.remove(&self.id) {
             // SAFETY: `guard.partition` is live and `self.id` was tracked in `guard.vcpu_ids`.
             unsafe {
                 (guard.api.delete_vp)(guard.partition, self.id);
