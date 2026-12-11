@@ -523,7 +523,54 @@ test('format-fix.yml commit exception fails if any safety condition is broken', 
   );
 });
 
+function assertValidRomiHvBaseDeps(baseDeps: string, workspaceVersion: string): void {
+  const lines = baseDeps
+    .split(/\r?\n/)
+    .map((line) => line.replace(/#.*/, '').trim())
+    .filter(Boolean);
+  assert.equal(
+    lines.length,
+    1,
+    `crates/romi-hv/Cargo.toml [dependencies] may only depend on internal romi-devices crate, got: ${baseDeps}`
+  );
+
+  const depMatch = lines[0].match(/^romi-devices\s*=\s*\{([^}]+)\}$/);
+  assert.ok(
+    depMatch,
+    `crates/romi-hv/Cargo.toml [dependencies] may only depend on internal romi-devices crate, got: ${lines[0]}`
+  );
+
+  const attrs = new Map<string, string>();
+  for (const part of depMatch[1].split(',').map((p) => p.trim()).filter(Boolean)) {
+    const kv = part.match(/^([A-Za-z0-9_-]+)\s*=\s*"([^"]+)"$/);
+    assert.ok(kv, `Unexpected attribute in romi-devices dependency: ${part}`);
+    assert.equal(attrs.has(kv[1]), false, `Duplicate attribute in romi-devices dependency: ${kv[1]}`);
+    attrs.set(kv[1], kv[2]);
+  }
+
+  for (const key of attrs.keys()) {
+    assert.ok(
+      key === 'path' || key === 'version',
+      `Unexpected attribute "${key}" in romi-devices dependency (only path and version allowed)`
+    );
+  }
+  assert.equal(attrs.get('path'), '../romi-devices', 'romi-devices path must be "../romi-devices"');
+  if (attrs.has('version')) {
+    assert.equal(
+      attrs.get('version'),
+      workspaceVersion,
+      `romi-devices version must equal workspace version (${workspaceVersion})`
+    );
+  }
+}
+
 test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside kvm/whp, implements KVM + WHP OK\\n tests, and tracks honest status', async () => {
+  const rootCargo = fs.readFileSync(path.join(repoRoot, 'Cargo.toml'), 'utf8');
+  const workspacePkgSection = rootCargo.split('[workspace.package]')[1] ?? '';
+  const workspaceVersionMatch = workspacePkgSection.match(/^\s*version\s*=\s*"([^"]+)"/m);
+  assert.ok(workspaceVersionMatch, 'Root Cargo.toml [workspace.package] must define version');
+  const workspaceVersion = workspaceVersionMatch[1];
+
   const devCargo = fs.readFileSync(path.join(repoRoot, 'crates/romi-devices/Cargo.toml'), 'utf8');
   const devBaseDeps = (devCargo.split('[dependencies]')[1] ?? '').trim();
   assert.equal(devBaseDeps, '', 'crates/romi-devices/Cargo.toml [dependencies] must stay empty');
@@ -531,10 +578,20 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
   const hvCargo = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/Cargo.toml'), 'utf8');
   const [beforeWinDeps, winDepsSection = ''] = hvCargo.split("[target.'cfg(target_os = \"windows\")'.dependencies]");
   const baseDeps = (beforeWinDeps.split('[dependencies]')[1] ?? '').trim();
-  assert.equal(
-    baseDeps,
-    'romi-devices = { path = "../romi-devices" }',
-    'crates/romi-hv/Cargo.toml [dependencies] may only depend on internal romi-devices crate'
+  assertValidRomiHvBaseDeps(baseDeps, workspaceVersion);
+  assertValidRomiHvBaseDeps(`romi-devices = { path = "../romi-devices", version = "${workspaceVersion}" }`, workspaceVersion);
+  assert.throws(() => assertValidRomiHvBaseDeps('serde = "1.0"', workspaceVersion));
+  assert.throws(() =>
+    assertValidRomiHvBaseDeps(
+      `romi-devices = { path = "../romi-devices", version = "${workspaceVersion}" }\nlibc = "0.2"`,
+      workspaceVersion
+    )
+  );
+  assert.throws(() =>
+    assertValidRomiHvBaseDeps('romi-devices = { path = "../romi-devices", version = "*" }', workspaceVersion)
+  );
+  assert.throws(() =>
+    assertValidRomiHvBaseDeps('romi-devices = { path = "../other", version = "0.1.0" }', workspaceVersion)
   );
   assert.ok(winDepsSection.includes('windows-sys'), 'Expected windows-sys under Windows target dependencies');
 
