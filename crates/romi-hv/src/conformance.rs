@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+use romi_devices::uart::{COM1_BASE_PORT, UART_PORT_LEN};
+use romi_devices::{InMemorySink, PortIoBus, PortRange, Uart16550};
+
 use crate::error::HvError;
 use crate::memory::{HostMemory, MemoryPermissions};
 use crate::regs::{check_sregs_kernel_rules, DescriptorTable, SpecialRegs, StandardRegs};
@@ -7,6 +10,91 @@ use crate::traits::{Hypervisor, IoDirection, Vcpu, VirtualMachine, VmExit};
 
 const COM1_DATA: u16 = 0x03F8;
 const COM1_LSR: u16 = 0x03FD;
+const DEFAULT_MAX_EXITS: usize = 10_000;
+
+/// Counters collected by [`run_until_halt`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RunStats {
+    pub pio_in: usize,
+    pub pio_out: usize,
+}
+
+/// Injects a port `IN` result of `size` bytes (`1`, `2`, or `4`) into the matching slice of `RAX`.
+pub fn inject_pio_in_rax(rax: u64, size: u8, value: u32) -> crate::HvResult<u64> {
+    match size {
+        1 => Ok((rax & !0xFF) | u64::from(value & 0xFF)),
+        2 => Ok((rax & !0xFFFF) | u64::from(value & 0xFFFF)),
+        4 => Ok(u64::from(value)),
+        _ => Err(HvError::BackendFailure {
+            code: i32::from(size),
+            context: "unsupported PIO IN width in run_until_halt",
+        }),
+    }
+}
+
+/// Attaches a 16550A UART at COM1 (`0x03F8..=0x03FF`) backed by a shared [`InMemorySink`].
+pub fn attach_com1_uart(bus: &mut PortIoBus) -> InMemorySink {
+    let sink = InMemorySink::new();
+    let uart = Uart16550::new(sink.clone());
+    let range = PortRange::new(COM1_BASE_PORT, UART_PORT_LEN).expect("valid COM1 range");
+    bus.register(range, Box::new(uart))
+        .expect("register COM1 UART on PortIoBus");
+    sink
+}
+
+/// Runs `vcpu` until `VmExit::Hlt`, serving all port-I/O exits through `bus`.
+pub fn run_until_halt<V: Vcpu>(vcpu: &mut V, bus: &mut PortIoBus) -> crate::HvResult<RunStats> {
+    let mut stats = RunStats::default();
+    for _ in 0..DEFAULT_MAX_EXITS {
+        match vcpu.run()? {
+            VmExit::Pio {
+                direction: IoDirection::Out,
+                port,
+                size,
+                value,
+            } => {
+                bus.write(port, size, value);
+                stats.pio_out += 1;
+            }
+            VmExit::Pio {
+                direction: IoDirection::In,
+                port,
+                size,
+                ..
+            } => {
+                let value = bus.read(port, size);
+                let mut regs = vcpu.get_regs()?;
+                regs.rax = inject_pio_in_rax(regs.rax, size, value)?;
+                vcpu.set_regs(&regs)?;
+                stats.pio_in += 1;
+            }
+            VmExit::Hlt => return Ok(stats),
+            VmExit::Shutdown => {
+                return Err(HvError::BackendFailure {
+                    code: -1,
+                    context: "unexpected VmExit::Shutdown in run_until_halt",
+                });
+            }
+            VmExit::Mmio { .. } => {
+                return Err(HvError::BackendFailure {
+                    code: -1,
+                    context: "unexpected VmExit::Mmio in run_until_halt",
+                });
+            }
+            VmExit::Unhandled { reason, .. } => {
+                return Err(HvError::BackendFailure {
+                    code: i32::try_from(reason).unwrap_or(-1),
+                    context: "unexpected VmExit::Unhandled in run_until_halt",
+                });
+            }
+        }
+    }
+
+    Err(HvError::BackendFailure {
+        code: -1,
+        context: "run_until_halt exceeded exit limit",
+    })
+}
 
 fn configure_real_mode_sregs(vcpu: &mut impl Vcpu) {
     let mut sregs = vcpu.get_sregs().expect("get initial sregs");
@@ -43,6 +131,7 @@ pub fn run_conformance_suite<H: Hypervisor>(hv: &H) {
     assert_memory_map_unmap_and_validation(hv);
     assert_register_round_trip(hv);
     assert_serial_com1_pio_and_hlt(hv);
+    assert_real_mode_uart_lsr_polling_and_hlt(hv);
     assert_mmio_and_pio_in_exits(hv);
     assert_long_mode_com1_pio_and_hlt(hv);
 }
@@ -110,7 +199,7 @@ pub fn assert_register_round_trip<H: Hypervisor>(hv: &H) {
     assert_eq!(vcpu.get_sregs().expect("get_sregs"), expected_sregs);
 }
 
-/// Boots a minimal 16-bit x86 machine-code payload that prints `"ROMI\n"` to `COM1 (0x3F8)` and halts.
+/// Boots a minimal 16-bit x86 machine-code payload that prints `"ROMI\n"` through `PortIoBus` + `Uart16550` and halts.
 pub fn assert_serial_com1_pio_and_hlt<H: Hypervisor>(hv: &H) {
     #[rustfmt::skip]
     let payload: &[u8] = &[
@@ -143,28 +232,111 @@ pub fn assert_serial_com1_pio_and_hlt<H: Hypervisor>(hv: &H) {
     };
     vcpu.set_regs(&init_regs).expect("set initial regs");
 
-    let mut serial_out = Vec::new();
-    let mut saw_hlt = false;
-    for _ in 0..16 {
-        match vcpu.run().expect("vcpu run") {
-            VmExit::Pio {
-                direction: IoDirection::Out,
-                port: COM1_DATA,
-                size: 1,
-                value,
-            } => {
-                serial_out.push((value & 0xFF) as u8);
-            }
-            VmExit::Hlt => {
-                saw_hlt = true;
-                break;
-            }
-            other => panic!("unexpected VM exit during COM1 test: {other:?}"),
-        }
-    }
+    let mut bus = PortIoBus::new();
+    let sink = attach_com1_uart(&mut bus);
+    let stats = run_until_halt(&mut vcpu, &mut bus).expect("run real-mode guest until halt");
 
-    assert!(saw_hlt, "guest should terminate with VmExit::Hlt");
-    assert_eq!(serial_out, b"ROMI\n");
+    assert_eq!(stats.pio_out, 5);
+    assert_eq!(stats.pio_in, 0);
+    assert_eq!(sink.snapshot(), b"ROMI\n");
+}
+
+/// Boots a 16-bit real-mode guest that prints `"OK\n"` to COM1 via `PortIoBus` + `Uart16550` and halts.
+pub fn assert_real_mode_com1_ok_and_hlt<H: Hypervisor>(hv: &H) -> Vec<u8> {
+    #[rustfmt::skip]
+    let payload: &[u8] = &[
+        0xBA, 0xF8, 0x03, // mov dx, 0x03f8 (COM1)
+        0xB0, b'O',       // mov al, 'O'
+        0xEE,             // out dx, al
+        0xB0, b'K',       // mov al, 'K'
+        0xEE,             // out dx, al
+        0xB0, b'\n',      // mov al, '\n'
+        0xEE,             // out dx, al
+        0xF4,             // hlt
+    ];
+
+    let mut vm = hv.create_vm().expect("create_vm should succeed");
+    let mem = HostMemory::new_zeroed(4096).expect("allocate page");
+    mem.write_at(0, payload).expect("write payload");
+    vm.map_memory(0, 0x0000, mem, MemoryPermissions::READ_WRITE_EXEC)
+        .expect("map guest RAM slot 0");
+
+    let mut vcpu = vm.create_vcpu(0).expect("create vcpu 0");
+    configure_real_mode_sregs(&mut vcpu);
+    vcpu.set_regs(&StandardRegs {
+        rip: 0x0000,
+        rflags: 0x0002,
+        ..StandardRegs::default()
+    })
+    .expect("set initial regs");
+
+    let mut bus = PortIoBus::new();
+    let sink = attach_com1_uart(&mut bus);
+    let stats = run_until_halt(&mut vcpu, &mut bus).expect("run real-mode OK guest until halt");
+    assert_eq!(stats.pio_out, 3);
+    assert_eq!(stats.pio_in, 0);
+
+    let output = sink.snapshot();
+    assert_eq!(output, b"OK\n");
+    output
+}
+
+/// Boots a 16-bit real-mode guest that polls COM1 LSR (`0x03FD`) for `THRE` (`0x20`)
+/// before every `OUT` to `0x03F8`, proving `PortIoBus` + `Uart16550` `IN` value injection
+/// into `RAX` works identically across hypervisor backends.
+pub fn assert_real_mode_uart_lsr_polling_and_hlt<H: Hypervisor>(hv: &H) -> Vec<u8> {
+    const MSG_ADDR: usize = 0x0100;
+
+    #[rustfmt::skip]
+    let payload: &[u8] = &[
+        0xBE, 0x00, 0x01, // 0x0000: mov si, 0x0100
+        // next_char:
+        0x8A, 0x1C,       // 0x0003: mov bl, byte ptr [si]
+        0x84, 0xDB,       // 0x0005: test bl, bl
+        0x74, 0x11,       // 0x0007: jz done (0x001A)
+        0xBA, 0xFD, 0x03, // 0x0009: mov dx, 0x03FD (COM1 LSR)
+        // wait_thre:
+        0xEC,             // 0x000C: in al, dx
+        0xA8, 0x20,       // 0x000D: test al, 0x20 (THRE)
+        0x74, 0xFB,       // 0x000F: jz wait_thre (0x000C)
+        0xBA, 0xF8, 0x03, // 0x0011: mov dx, 0x03F8 (COM1 THR)
+        0x88, 0xD8,       // 0x0014: mov al, bl
+        0xEE,             // 0x0016: out dx, al
+        0x46,             // 0x0017: inc si
+        0xEB, 0xE9,       // 0x0018: jmp next_char (0x0003)
+        // done:
+        0xF4,             // 0x001A: hlt
+    ];
+
+    let mut vm = hv.create_vm().expect("create_vm should succeed");
+    let mem = HostMemory::new_zeroed(4096).expect("allocate page");
+    mem.write_at(0, payload).expect("write LSR-polling payload");
+    mem.write_at(MSG_ADDR, b"UART\n\0")
+        .expect("write NUL-terminated message");
+    vm.map_memory(0, 0x0000, mem, MemoryPermissions::READ_WRITE_EXEC)
+        .expect("map guest RAM slot 0");
+
+    let mut vcpu = vm.create_vcpu(0).expect("create vcpu 0");
+    configure_real_mode_sregs(&mut vcpu);
+    vcpu.set_regs(&StandardRegs {
+        rip: 0x0000,
+        rflags: 0x0002,
+        ..StandardRegs::default()
+    })
+    .expect("set initial regs");
+
+    let mut bus = PortIoBus::new();
+    let sink = attach_com1_uart(&mut bus);
+    let stats = run_until_halt(&mut vcpu, &mut bus).expect("run UART LSR-polling guest");
+
+    assert_eq!(
+        stats.pio_in, 5,
+        "guest must poll LSR via IN once per output byte"
+    );
+    assert_eq!(stats.pio_out, 5);
+    let output = sink.snapshot();
+    assert_eq!(output, b"UART\n");
+    output
 }
 
 /// Verifies `PIO IN` plus unmapped `MMIO` write and read exits against the trait.
@@ -245,7 +417,8 @@ pub fn assert_mmio_and_pio_in_exits<H: Hypervisor>(hv: &H) {
     assert_eq!(vcpu.run().expect("step 5: hlt"), VmExit::Hlt);
 }
 
-/// Boots a 64-bit long-mode guest (identity-mapped 2 MiB pages for 1 GiB, GDT, `COM1` `"OK64\n"` + `HLT`).
+/// Boots a 64-bit long-mode guest (identity-mapped 2 MiB pages for 1 GiB, GDT, `COM1` `"OK64\n"` + `HLT`)
+/// wired through [`PortIoBus`] + [`Uart16550`].
 pub fn assert_long_mode_com1_pio_and_hlt<H: Hypervisor>(hv: &H) -> Vec<u8> {
     const PML4_ADDR: u64 = 0x1000;
     const PDPT_ADDR: u64 = 0x2000;
@@ -325,27 +498,13 @@ pub fn assert_long_mode_com1_pio_and_hlt<H: Hypervisor>(hv: &H) -> Vec<u8> {
     vcpu.set_regs(&init_regs)
         .expect("set 64-bit long-mode regs");
 
-    let mut serial_out = Vec::new();
-    let mut halted = false;
-    for _ in 0..32 {
-        match vcpu.run().expect("run 64-bit long-mode vcpu") {
-            VmExit::Pio {
-                direction: IoDirection::Out,
-                port: COM1_DATA,
-                size: 1,
-                value,
-            } => {
-                serial_out.push((value & 0xFF) as u8);
-            }
-            VmExit::Hlt => {
-                halted = true;
-                break;
-            }
-            other => panic!("unexpected VM exit during 64-bit long-mode test: {other:?}"),
-        }
-    }
+    let mut bus = PortIoBus::new();
+    let sink = attach_com1_uart(&mut bus);
+    let stats = run_until_halt(&mut vcpu, &mut bus).expect("run 64-bit long-mode guest until halt");
 
-    assert!(halted, "64-bit guest must stop on VmExit::Hlt");
+    assert_eq!(stats.pio_out, 5);
+    assert_eq!(stats.pio_in, 0);
+    let serial_out = sink.snapshot();
     assert_eq!(serial_out, b"OK64\n");
     serial_out
 }
@@ -430,5 +589,14 @@ mod tests {
         };
         let sregs = configure_long_mode_sregs(initial, 0x1000, 0x4000);
         assert_eq!(check_sregs_kernel_rules(&sregs), Ok(()));
+    }
+
+    #[test]
+    fn inject_pio_in_rax_updates_exact_width_and_preserves_upper_bits() {
+        let base = 0x1122_3344_5566_7788;
+        assert_eq!(inject_pio_in_rax(base, 1, 0xFFFF_FFAA), Ok(0x1122_3344_5566_77AA));
+        assert_eq!(inject_pio_in_rax(base, 2, 0xFFFF_BEEF), Ok(0x1122_3344_5566_BEEF));
+        assert_eq!(inject_pio_in_rax(base, 4, 0xCAFE_BABE), Ok(0x0000_0000_CAFE_BABE));
+        assert!(inject_pio_in_rax(base, 3, 0).is_err());
     }
 }

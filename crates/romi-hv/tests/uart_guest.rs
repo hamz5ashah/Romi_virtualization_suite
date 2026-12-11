@@ -1,0 +1,57 @@
+#![forbid(unsafe_code)]
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[test]
+fn uart_lsr_polling_guest_prints_uart_and_halts() {
+    use romi_hv::conformance::assert_real_mode_uart_lsr_polling_and_hlt;
+
+    let require_hv = std::env::var("ROMI_REQUIRE_HV").as_deref() == Ok("1");
+
+    #[cfg(target_os = "linux")]
+    let serial_out = {
+        use romi_hv::KvmHypervisor;
+
+        let hv = match KvmHypervisor::open() {
+            Ok(hv) => hv,
+            Err(err) => {
+                if require_hv {
+                    panic!("ROMI_REQUIRE_HV=1 set, but KVM is unavailable: {err}");
+                }
+                eprintln!("SKIPPED: KVM not available on ubuntu-24.04 runner ({err})");
+                return;
+            }
+        };
+        assert_real_mode_uart_lsr_polling_and_hlt(&hv)
+    };
+
+    #[cfg(target_os = "windows")]
+    let serial_out = {
+        use romi_hv::WhpHypervisor;
+
+        match WhpHypervisor::probe_hypervisor_present() {
+            Ok(true) => {}
+            Ok(false) => {
+                let reason = "WHvGetCapability(WHvCapabilityCodeHypervisorPresent) reported false";
+                if require_hv {
+                    panic!("ROMI_REQUIRE_HV=1 set, but WHP is unavailable: {reason}");
+                }
+                eprintln!("SKIPPED: WHP not available on windows-2025 runner ({reason})");
+                return;
+            }
+            Err(err) => {
+                if require_hv {
+                    panic!("ROMI_REQUIRE_HV=1 set, but WHP is unavailable: {err}");
+                }
+                eprintln!("SKIPPED: WHP not available on windows-2025 runner ({err})");
+                return;
+            }
+        }
+
+        let hv = WhpHypervisor::open().expect("open WHP backend");
+        assert_real_mode_uart_lsr_polling_and_hlt(&hv)
+    };
+
+    assert_eq!(serial_out, b"UART\n");
+    let out = String::from_utf8_lossy(&serial_out);
+    eprintln!("GUEST OUTPUT: {out:?}");
+}

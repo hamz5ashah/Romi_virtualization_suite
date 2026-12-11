@@ -270,6 +270,14 @@ impl Vcpu for MockVcpu {
                     self.regs.rbx = (self.regs.rbx & !0xFFFF) | u64::from(imm);
                     self.regs.rip = self.regs.rip.wrapping_add(3);
                 }
+                // MOV SI, imm16
+                0xBE => {
+                    let Some(imm) = self.fetch_u16(linear_rip.wrapping_add(1))? else {
+                        return Ok(VmExit::Shutdown);
+                    };
+                    self.regs.rsi = (self.regs.rsi & !0xFFFF) | u64::from(imm);
+                    self.regs.rip = self.regs.rip.wrapping_add(3);
+                }
                 // MOV EDX, imm32 (64-bit) / MOV DX, imm16 (16-bit)
                 0xBA => {
                     if long_mode {
@@ -285,6 +293,64 @@ impl Vcpu for MockVcpu {
                         self.regs.rdx = (self.regs.rdx & !0xFFFF) | u64::from(imm);
                         self.regs.rip = self.regs.rip.wrapping_add(3);
                     }
+                }
+                // INC SI (16-bit real mode)
+                0x46 if !long_mode => {
+                    let next_si = (self.regs.rsi as u16).wrapping_add(1);
+                    self.regs.rsi = (self.regs.rsi & !0xFFFF) | u64::from(next_si);
+                    self.regs.rip = self.regs.rip.wrapping_add(1);
+                }
+                // JZ rel8
+                0x74 => {
+                    let Some(imm) = self.fetch_u8(linear_rip.wrapping_add(1))? else {
+                        return Ok(VmExit::Shutdown);
+                    };
+                    let rel = imm as i8;
+                    let next = self.regs.rip.wrapping_add(2);
+                    if (self.regs.rflags & 0x40) != 0 {
+                        self.regs.rip = next.wrapping_add_signed(i64::from(rel));
+                    } else {
+                        self.regs.rip = next;
+                    }
+                }
+                // JMP rel8
+                0xEB => {
+                    let Some(imm) = self.fetch_u8(linear_rip.wrapping_add(1))? else {
+                        return Ok(VmExit::Shutdown);
+                    };
+                    let rel = imm as i8;
+                    let next = self.regs.rip.wrapping_add(2);
+                    self.regs.rip = next.wrapping_add_signed(i64::from(rel));
+                }
+                // TEST BL, BL (ModRM 0xDB)
+                0x84 => {
+                    let Some(modrm) = self.fetch_u8(linear_rip.wrapping_add(1))? else {
+                        return Ok(VmExit::Shutdown);
+                    };
+                    if modrm != 0xDB {
+                        return Ok(VmExit::Unhandled {
+                            reason: u32::from(op),
+                            detail: "mock supports ModRM 0xDB (test bl, bl) only",
+                        });
+                    }
+                    if (self.regs.rbx & 0xFF) == 0 {
+                        self.regs.rflags |= 0x40;
+                    } else {
+                        self.regs.rflags &= !0x40;
+                    }
+                    self.regs.rip = self.regs.rip.wrapping_add(2);
+                }
+                // TEST AL, imm8
+                0xA8 => {
+                    let Some(imm) = self.fetch_u8(linear_rip.wrapping_add(1))? else {
+                        return Ok(VmExit::Shutdown);
+                    };
+                    if ((self.regs.rax as u8) & imm) == 0 {
+                        self.regs.rflags |= 0x40;
+                    } else {
+                        self.regs.rflags &= !0x40;
+                    }
+                    self.regs.rip = self.regs.rip.wrapping_add(2);
                 }
                 // IN AL, DX
                 0xEC => {
@@ -306,57 +372,77 @@ impl Vcpu for MockVcpu {
                         value: (self.regs.rax & 0xFF) as u32,
                     });
                 }
-                // MOV byte ptr [BX], AL (ModRM = 0x07)
+                // MOV byte ptr [BX], AL (ModRM 0x07) | MOV AL, BL (ModRM 0xD8)
                 0x88 => {
                     let Some(modrm) = self.fetch_u8(linear_rip.wrapping_add(1))? else {
                         return Ok(VmExit::Shutdown);
                     };
-                    if modrm != 0x07 {
-                        return Ok(VmExit::Unhandled {
-                            reason: u32::from(op),
-                            detail: "mock supports ModRM 0x07 ([bx]) only",
-                        });
+                    match modrm {
+                        0x07 => {
+                            let addr = self.sregs.ds.base.wrapping_add(self.regs.rbx & 0xFFFF);
+                            self.regs.rip = self.regs.rip.wrapping_add(2);
+                            if !self.is_gpa_mapped(addr) {
+                                return Ok(VmExit::Mmio {
+                                    is_write: true,
+                                    addr,
+                                    size: 1,
+                                    value: self.regs.rax & 0xFF,
+                                });
+                            }
+                            return Ok(VmExit::Unhandled {
+                                reason: u32::from(op),
+                                detail: "mock only intercepts unmapped MMIO writes",
+                            });
+                        }
+                        0xD8 => {
+                            self.regs.rax = (self.regs.rax & !0xFF) | (self.regs.rbx & 0xFF);
+                            self.regs.rip = self.regs.rip.wrapping_add(2);
+                        }
+                        _ => {
+                            return Ok(VmExit::Unhandled {
+                                reason: u32::from(op),
+                                detail: "mock supports ModRM 0x07 ([bx]) and 0xD8 (al, bl) only",
+                            });
+                        }
                     }
-                    let addr = self.sregs.ds.base.wrapping_add(self.regs.rbx & 0xFFFF);
-                    self.regs.rip = self.regs.rip.wrapping_add(2);
-                    if !self.is_gpa_mapped(addr) {
-                        return Ok(VmExit::Mmio {
-                            is_write: true,
-                            addr,
-                            size: 1,
-                            value: self.regs.rax & 0xFF,
-                        });
-                    }
-                    return Ok(VmExit::Unhandled {
-                        reason: u32::from(op),
-                        detail: "mock only intercepts unmapped MMIO writes",
-                    });
                 }
-                // MOV AL, byte ptr [BX] (ModRM = 0x07)
+                // MOV AL, byte ptr [BX] (ModRM 0x07) | MOV BL, byte ptr [SI] (ModRM 0x1C)
                 0x8A => {
                     let Some(modrm) = self.fetch_u8(linear_rip.wrapping_add(1))? else {
                         return Ok(VmExit::Shutdown);
                     };
-                    if modrm != 0x07 {
-                        return Ok(VmExit::Unhandled {
-                            reason: u32::from(op),
-                            detail: "mock supports ModRM 0x07 ([bx]) only",
-                        });
+                    match modrm {
+                        0x07 => {
+                            let addr = self.sregs.ds.base.wrapping_add(self.regs.rbx & 0xFFFF);
+                            self.regs.rip = self.regs.rip.wrapping_add(2);
+                            if !self.is_gpa_mapped(addr) {
+                                return Ok(VmExit::Mmio {
+                                    is_write: false,
+                                    addr,
+                                    size: 1,
+                                    value: 0,
+                                });
+                            }
+                            return Ok(VmExit::Unhandled {
+                                reason: u32::from(op),
+                                detail: "mock only intercepts unmapped MMIO reads",
+                            });
+                        }
+                        0x1C => {
+                            let addr = self.sregs.ds.base.wrapping_add(self.regs.rsi & 0xFFFF);
+                            let Some(val) = self.fetch_u8(addr)? else {
+                                return Ok(VmExit::Shutdown);
+                            };
+                            self.regs.rbx = (self.regs.rbx & !0xFF) | u64::from(val);
+                            self.regs.rip = self.regs.rip.wrapping_add(2);
+                        }
+                        _ => {
+                            return Ok(VmExit::Unhandled {
+                                reason: u32::from(op),
+                                detail: "mock supports ModRM 0x07 ([bx]) and 0x1C ([si]) only",
+                            });
+                        }
                     }
-                    let addr = self.sregs.ds.base.wrapping_add(self.regs.rbx & 0xFFFF);
-                    self.regs.rip = self.regs.rip.wrapping_add(2);
-                    if !self.is_gpa_mapped(addr) {
-                        return Ok(VmExit::Mmio {
-                            is_write: false,
-                            addr,
-                            size: 1,
-                            value: 0,
-                        });
-                    }
-                    return Ok(VmExit::Unhandled {
-                        reason: u32::from(op),
-                        detail: "mock only intercepts unmapped MMIO reads",
-                    });
                 }
                 // HLT
                 0xF4 => {
@@ -443,5 +529,95 @@ mod tests {
         let exit1 = vcpu.run().expect("unhandled run");
         assert!(matches!(exit1, VmExit::Unhandled { reason: 0x90, .. }));
         assert_eq!(vcpu.run().expect("shutdown run"), VmExit::Shutdown);
+    }
+
+    #[test]
+    fn lsr_poll_loop_waits_while_thre_zero_and_completes_when_ready() {
+        use romi_devices::{PortIoBus, PortIoDevice, PortRange};
+
+        struct DelayedReadyUart {
+            lsr_reads: usize,
+            thre_after: usize,
+            out: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+        }
+
+        impl PortIoDevice for DelayedReadyUart {
+            fn port_read(&mut self, offset: u16, _size: u8) -> u32 {
+                if offset == 5 {
+                    self.lsr_reads += 1;
+                    if self.lsr_reads >= self.thre_after {
+                        0x60
+                    } else {
+                        0x00
+                    }
+                } else {
+                    0
+                }
+            }
+
+            fn port_write(&mut self, offset: u16, _size: u8, value: u32) {
+                if offset == 0 {
+                    self.out
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push((value & 0xFF) as u8);
+                }
+            }
+        }
+
+        #[rustfmt::skip]
+        let payload: &[u8] = &[
+            0xBE, 0x00, 0x01, // mov si, 0x0100
+            0x8A, 0x1C,       // mov bl, [si]
+            0x84, 0xDB,       // test bl, bl
+            0x74, 0x11,       // jz done
+            0xBA, 0xFD, 0x03, // mov dx, 0x03FD
+            0xEC,             // in al, dx
+            0xA8, 0x20,       // test al, 0x20
+            0x74, 0xFB,       // jz wait_thre
+            0xBA, 0xF8, 0x03, // mov dx, 0x03F8
+            0x88, 0xD8,       // mov al, bl
+            0xEE,             // out dx, al
+            0x46,             // inc si
+            0xEB, 0xE9,       // jmp next_char
+            0xF4,             // hlt
+        ];
+
+        let mock = MockHypervisor::new();
+        let mut vm = mock.create_vm().expect("create vm");
+        let mem = HostMemory::new_zeroed(4096).expect("alloc");
+        mem.write_at(0, payload).expect("write code");
+        mem.write_at(0x0100, b"A\0").expect("write string");
+        vm.map_memory(0, 0, mem, MemoryPermissions::READ_WRITE_EXEC)
+            .expect("map");
+
+        let mut vcpu = vm.create_vcpu(0).expect("vcpu");
+        let mut sregs = vcpu.get_sregs().expect("sregs");
+        sregs.cs.limit = 0xFFFF;
+        sregs.cs.present = true;
+        vcpu.set_sregs(&sregs).expect("set sregs");
+        vcpu.set_regs(&StandardRegs {
+            rip: 0,
+            rflags: 0x0002,
+            ..StandardRegs::default()
+        })
+        .expect("set regs");
+
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut bus = PortIoBus::new();
+        bus.register(
+            PortRange::new(0x03F8, 8).unwrap(),
+            Box::new(DelayedReadyUart {
+                lsr_reads: 0,
+                thre_after: 3,
+                out: std::sync::Arc::clone(&captured),
+            }),
+        )
+        .unwrap();
+
+        let stats = crate::conformance::run_until_halt(&mut vcpu, &mut bus).expect("run until halt");
+        assert_eq!(stats.pio_in, 3);
+        assert_eq!(stats.pio_out, 1);
+        assert_eq!(*captured.lock().unwrap_or_else(|e| e.into_inner()), b"A");
     }
 }

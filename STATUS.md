@@ -33,11 +33,12 @@
 
 ---
 
-## M1 Deliverable Status (`M1-01` Active; `M1-02+` Awaiting `ADR-0009` Approval)
+## M1 Deliverable Status (`M1-01` Done; `M1-02` In progress; `M1-03+` Awaiting `ADR-0009` & `ADR-0010` Approval)
 
 | ID | Area | Deliverable | Status | Verified Files / Evidence |
 | :--- | :--- | :--- | :--- | :--- |
 | `M1-01` | 64-bit Long Mode | Shared 64-bit long-mode guest in `conformance.rs` (`PML4 -> PDPT -> PD` 2 MiB identity map for 1 GiB, GDT, `"OK64\n"` to COM1 + `HLT`) on both KVM & WHP via `tests/long_mode_guest.rs`, plus `ADR-0009` (interrupts/timers architecture, doc only) | **Done (tested)** | Verified in **CI run `48708198487`** (`https://github.com/hamz5ashah/Romi_virtualization_suite/actions/runs/48708198487`, commit `0a69771`, all 4 jobs green) — `M1-01 (ubuntu-24.04 / KVM)`: `GUEST OUTPUT: "OK64\n"`; `test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s`; `M1-01 (windows-2025 / WHP)`: `HypervisorPresent=True`; `GUEST OUTPUT: "OK64\n"`; `test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s`. **Scope:** single vCPU, 64-bit long mode, identity-mapped 2 MiB pages for 1 GiB, GDT, writes `"OK64\n"` to COM1 and halts. **Limits:** no interrupts/timers, no CPUID configuration, no device bus, no kernel boot. (`ADR-0009` remains Proposed until approved.) |
+| `M1-02` | Devices & UART | `crates/romi-devices` (`PortIoBus`, `Uart16550` 16550A model, `SerialSink` + `InMemorySink`, `#![forbid(unsafe_code)]`), `conformance::run_until_halt` (`RAX` width-preserving `IN` injection + LSR-polling guest `"UART\n"`), and `ADR-0010` (CI guest Linux kernel & initramfs, doc only) | **In progress** | Implemented on disk (`crates/romi-devices`, `crates/romi-hv/src/conformance.rs`, `crates/romi-hv/tests/uart_guest.rs`, `docs/adr/ADR-0010-ci-guest-linux-kernel-and-initramfs.md`). Becomes **Done (tested)** only when a linked CI run shows the `"M1-02 UART evidence"` summary block and `1 passed` on both `ubuntu-24.04` (KVM) and `windows-2025` (WHP). `ADR-0010` awaits owner approval before any CI download step or kernel loader code. |
 
 ---
 
@@ -49,6 +50,7 @@
   - `M1-01 (windows-2025 / WHP)`: `HypervisorPresent=True`; `GUEST OUTPUT: "OK64\n"`; `test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s`
   - Scope: single vCPU, 64-bit long mode, identity-mapped 2 MiB pages for 1 GiB, GDT, writes `"OK64\n"` to COM1 and halts.
   - Limits: no interrupts/timers, no CPUID configuration, no device bus, no kernel boot.
+- `M1-02` (16550A UART + `PortIoBus` LSR-polling `"UART\n"` guest test via `ci.yml` on `ubuntu-24.04` & `windows-2025`): **In progress** — awaiting CI run showing `"M1-02 UART evidence"` and `1 passed` on both OSes.
 - `M0-09` (`/dev/kvm` real-mode `"OK\n"` guest test via `ci.yml` on `ubuntu-24.04`): **Passed — CI run `48685424834`** (`https://github.com/hamz5ashah/Romi_virtualization_suite/actions/runs/48685424834`, all 4 jobs green; prior run `48307294230`), job summary:
   - `GUEST OUTPUT: "OK\n"`
   - `test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.02s`
