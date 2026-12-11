@@ -71,28 +71,49 @@ jobs:
       - name: Run KVM COM1 guest test if /dev/kvm exists (otherwise SKIPPED)
         if: matrix.os == 'ubuntu-24.04'
         run: |
+          set -o pipefail
           if [ -e /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
-            cargo test --workspace --test kvm_guest -- --ignored --exact kvm_real_mode_guest_prints_ok_and_halts --nocapture
+            cargo test --workspace --test kvm_guest -- --ignored --exact kvm_real_mode_guest_prints_ok_and_halts --nocapture 2>&1 | tee guest.log
           else
-            echo "SKIPPED: /dev/kvm does not exist or is not rw on ubuntu-24.04; M0-09 stays Blocked (skipped test is never reported as passed)."
+            echo "SKIPPED: /dev/kvm does not exist or is not rw on ubuntu-24.04; M0-09 stays Blocked (skipped test is never reported as passed)." | tee guest.log
+            exit 1
           fi
+          if ! grep -Fq 'running 1 test' guest.log; then
+            echo "ERROR: guest.log is missing 'running 1 test' — KVM guest test did not run." >&2
+            exit 1
+          fi
+          if ! grep -Fxq 'GUEST OUTPUT: "OK\n"' guest.log; then
+            echo "ERROR: guest.log is missing 'GUEST OUTPUT: \"OK\\n\"' — KVM guest output evidence is absent." >&2
+            exit 1
+          fi
+          guest_line=$(grep -Fx 'GUEST OUTPUT: "OK\n"' guest.log | head -n 1)
+          result_line=$(grep -F 'test result:' guest.log | tail -n 1 || true)
+          {
+            printf '### KVM Guest Test Evidence (%s)\n' "${{ matrix.os }}"
+            printf -- '- **OS:** `%s`\n' "${{ matrix.os }}"
+            printf -- '- **Guest Output:** `%s`\n' "${guest_line}"
+            printf -- '- **Cargo Result:** `%s`\n' "${result_line}"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Diagnose HypervisorPlatform feature and WHvGetCapability on Windows
         if: matrix.os == 'windows-2025'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
           Write-Output "=== HypervisorPlatform Feature State ==="
+          $featureState = 'Unknown'
           try {
-            Get-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform |
-              Select-Object FeatureName, State, RestartNeeded |
-              Format-List
+            $feature = Get-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform |
+              Select-Object FeatureName, State, RestartNeeded
+            $feature | Format-List
+            $featureState = "$($feature.State)"
           } catch {
+            $featureState = "error: $($_.Exception.Message)"
             Write-Output "Get-WindowsOptionalFeature error: $($_.Exception.Message)"
           }
           Write-Output "=== Firmware Virtualization & HypervisorPresent ==="
-          Get-CimInstance Win32_ComputerSystem |
-            Select-Object Manufacturer, Model, HypervisorPresent |
-            Format-List
+          $cs = Get-CimInstance Win32_ComputerSystem |
+            Select-Object Manufacturer, Model, HypervisorPresent
+          $cs | Format-List
           Get-CimInstance Win32_Processor |
             Select-Object Name, VirtualizationFirmwareEnabled, SecondLevelAddressTranslationExtensions |
             Format-List
@@ -111,21 +132,73 @@ jobs:
                   out uint WrittenSizeInBytes);
           }
           "@
+          $probeLine = ''
           try {
               [int]$present = 0
               [uint32]$written = 0
               $hr = [WhpProbe]::WHvGetCapability(0, [ref]$present, 4, [ref]$written)
-              Write-Output ("WHvGetCapability(WHvCapabilityCodeHypervisorPresent) -> HRESULT=0x{0:X8}, HypervisorPresent={1}, Written={2}" -f $hr, ($present -ne 0), $written)
+              $probeLine = ("WHvGetCapability(WHvCapabilityCodeHypervisorPresent) -> HRESULT=0x{0:X8}, HypervisorPresent={1}, Written={2}" -f $hr, ($present -ne 0), $written)
+              Write-Output $probeLine
           } catch {
-              Write-Output "WHvGetCapability(WHvCapabilityCodeHypervisorPresent) probe failed: $($_.Exception.Message)"
+              $probeLine = "WHvGetCapability(WHvCapabilityCodeHypervisorPresent) probe failed: $($_.Exception.Message)"
+              Write-Output $probeLine
           }
+          @(
+            "HypervisorPlatform State: $featureState"
+            "Win32_ComputerSystem.HypervisorPresent: $($cs.HypervisorPresent)"
+            $probeLine
+          ) | Set-Content -Path whp-diag.txt -Encoding utf8
+          @(
+            "### Windows Hypervisor Diagnostic (${{ matrix.os }})"
+            (Get-Content -Path whp-diag.txt | ForEach-Object { "- ``$_``" })
+          ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
       - name: Run WHP COM1 guest test (requires WHP via ROMI_REQUIRE_HV=1)
         if: matrix.os == 'windows-2025'
         shell: pwsh
         env:
           ROMI_REQUIRE_HV: "1"
         run: |
-          cargo test --workspace --test whp_guest -- --nocapture
+          $ErrorActionPreference = 'Continue'
+          cargo test --workspace --test whp_guest -- --nocapture 2>&1 |
+            ForEach-Object {
+              if ($_ -is [System.Management.Automation.ErrorRecord]) {
+                $_.ToString()
+              } else {
+                $_
+              }
+            } |
+            Tee-Object -FilePath guest.log
+          $testExit = $LASTEXITCODE
+          if ($testExit -ne 0) {
+            Write-Error "ERROR: cargo test for whp_guest failed with exit code $testExit."
+            exit $testExit
+          }
+          $logLines = @(Get-Content -Path guest.log)
+          $hasRunning = $logLines | Where-Object { $_.Contains('running 1 test') } | Select-Object -First 1
+          if (-not $hasRunning) {
+            Write-Error "ERROR: guest.log is missing 'running 1 test' — WHP guest test did not run."
+            exit 1
+          }
+          $guestLine = $logLines | Where-Object { $_.Trim() -eq 'GUEST OUTPUT: "OK\n"' } | Select-Object -First 1
+          if (-not $guestLine) {
+            Write-Error 'ERROR: guest.log is missing ''GUEST OUTPUT: "OK\n"'' — WHP guest output evidence is absent.'
+            exit 1
+          }
+          $resultLine = $logLines | Where-Object { $_.Contains('test result:') } | Select-Object -Last 1
+          $resultText = if ($resultLine) { $resultLine.Trim() } else { 'missing test result line' }
+          $diagLines = if (Test-Path whp-diag.txt) {
+            @(Get-Content -Path whp-diag.txt)
+          } else {
+            @('WHvGetCapability(WHvCapabilityCodeHypervisorPresent) diagnostic output unavailable')
+          }
+          @(
+            "### WHP Guest Test Evidence (${{ matrix.os }})"
+            "- **OS:** ``${{ matrix.os }}``"
+            "- **Hypervisor Diagnostic:**"
+            ($diagLines | ForEach-Object { "  - ``$_``" })
+            "- **Guest Output:** ``$($guestLine.Trim())``"
+            "- **Cargo Result:** ``$resultText``"
+          ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
 
   supply-chain-and-sbom:
     name: cargo-deny, cargo-audit & CycloneDX SBOM
