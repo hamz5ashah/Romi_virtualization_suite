@@ -25,20 +25,29 @@
 | `M0-03` | Security | Threat Model v1 | **Written** | `docs/threat-model/v1.md` |
 | `M0-04` | Brand & Icons | Custom SVG Romi heart mark (4 detailed + 4 simplified small-size `<= 32 px` variants) & 14 single-stroke VM icons | **Done (tested)** | `docs/design/brand/romi-heart-{,small-}{color-light,color-dark,mono-light,mono-dark}.svg`, verified valid SVG with zero emoji glyphs and zero inner vessel lines at 16/24/32 px |
 | `M0-05` | Design System | `docs/design/tokens.json` -> generated CSS/TS tokens (`controlBorder >= 3:1`, system fonts only) & Component Inventory | **Done (tested)** | `docs/design/tokens.json`, `docs/design/component-inventory.md`, `tools/design-studio/src/generated/tokens.{css,ts}`; `npm test` verifies WCAG AA 4.5:1 text & WCAG 1.4.11 3.0:1 `controlBorder` |
-| `M0-06` | Wireframes | 8 standalone annotated SVG wireframes + interactive review studio | **In progress** | `docs/design/wireframes/01-main-window.svg` .. `08-about-developer.svg` exported and XML-validated; remains **In progress** until Syed Hamza Ali Shah explicitly approves all 8 wireframes |
-| `M0-07` | Supply Chain | Dependency policy, `cargo-deny` rules, `package-lock.json`, `rust-toolchain.toml` (`1.100.1`), SHA-pinned CI (`ubuntu-24.04` & `windows-2025`), `format.yml`, `virt-probe.yml` | **Done (tested)** | Verified in **CI run `48478584852`** (`https://github.com/hamz5ashah/Romi_virtualization_suite/actions/runs/48478584852`; prior run #5, commit `25b3d49`) via `.github/workflows/ci.yml`: `cargo-deny`, `cargo-audit`, and CycloneDX SBOM passed (`libc` & `windows-sys` documented in `docs/third-party.md`) |
-| `M0-08` | Hypervisor Core | Cargo workspace & `crates/romi-hv` (`Hypervisor` trait, typed `VmExit`s, `#![forbid(unsafe_code)]` outside backends, conformance suite + `#[cfg(test)]` mock) | **Done (tested)** | Green on both `ubuntu-24.04` and `windows-2025` in **CI run `48478584852`** (`https://github.com/hamz5ashah/Romi_virtualization_suite/actions/runs/48478584852`; prior run #5, commit `25b3d49`) via `.github/workflows/ci.yml`. **The `#[cfg(test)]` in-memory mock is NOT a hypervisor backend.** |
-| `M0-09` | Hypervisor Linux | KVM backend booting tiny real-mode guest writing `"OK\n"` to COM1 (`0x3F8`) | **In progress** | Prior **CI run `48307294230` (`ubuntu-24.04`)** showed `/dev/kvm` permissions + `test kvm_real_mode_guest_prints_ok_and_halts ... ok` (`1 passed`) before `GUEST OUTPUT: "OK\n"` logging was added. Remains **In progress** until the pasted Linux KVM guest test lines from **CI run `48478584852`** show `GUEST OUTPUT: "OK\n"` and `"1 passed"`. Limits: Linux/KVM only; no kernel boot yet (`M1`). |
-| `M0-10` | Hypervisor Windows | WHP backend running identical serial-port conformance guest (`"OK\n"` to COM1) on Windows 10/11 | **In progress** | Prior **CI run `48472588039` (commit `cc7877d`, `windows-2025`)** printed `test whp_real_mode_guest_prints_ok_and_halts ... ok` before `ROMI_REQUIRE_HV=1` and `GUEST OUTPUT: "OK\n"` were added. Remains **In progress** until the pasted Windows diagnostic lines and Windows WHP guest test lines from **CI run `48478584852`** show both the diagnostic AND `GUEST OUTPUT: "OK\n"` and `"1 passed"`. |
+| `M0-06` | Wireframes | 8 standalone annotated SVG wireframes + interactive review studio | **In progress** | `docs/design/wireframes/01-main-window.svg` .. `08-about-developer.svg` exported and XML-validated; remains **In progress** until Syed Hamza Ali Shah explicitly approves all 8 wireframes. **`M0` is complete only when the owner approves the 8 wireframes.** |
+| `M0-07` | Supply Chain | Dependency policy, `cargo-deny` rules, `package-lock.json`, `rust-toolchain.toml` (`1.100.1`), SHA-pinned CI (`ubuntu-24.04` & `windows-2025`), `format.yml`, `virt-probe.yml` | **Done (tested)** | Verified in **CI run `48685424834`** (`https://github.com/hamz5ashah/Romi_virtualization_suite/actions/runs/48685424834`, all 4 jobs green; prior run #5, commit `25b3d49`): `cargo-deny`, `cargo-audit`, and CycloneDX SBOM artifact `romi-cyclonedx-sbom` (`sha256:d3d2e0be776bc073b3558d37fb48cfd5bfc3f1e3bb85879e79cec6c875eed97c`) passed (`libc` & `windows-sys` documented in `docs/third-party.md`) |
+| `M0-08` | Hypervisor Core | Cargo workspace & `crates/romi-hv` (`Hypervisor` trait, typed `VmExit`s, `#![forbid(unsafe_code)]` outside backends, conformance suite + `#[cfg(test)]` mock) | **Done (tested)** | Green on both `ubuntu-24.04` and `windows-2025` in **CI run `48685424834`** (`https://github.com/hamz5ashah/Romi_virtualization_suite/actions/runs/48685424834`, all 4 jobs green; prior run #5, commit `25b3d49`). **The `#[cfg(test)]` in-memory mock is NOT a hypervisor backend.** |
+| `M0-09` | Hypervisor Linux | KVM backend booting tiny real-mode guest writing `"OK\n"` to COM1 (`0x3F8`) | **Done (tested)** | Verified in **CI run `48685424834`** (`https://github.com/hamz5ashah/Romi_virtualization_suite/actions/runs/48685424834`, all 4 jobs green; prior run `48307294230`) on `ubuntu-24.04` job summary: `GUEST OUTPUT: "OK\n"` and `test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.02s`. **Scope:** real-mode, one vCPU, writes `"OK\n"` to COM1 (`0x3F8`) and halts. No interrupts, no 64-bit mode, no kernel boot yet (`M1`). |
+| `M0-10` | Hypervisor Windows | WHP backend running identical serial-port conformance guest (`"OK\n"` to COM1) on Windows 10/11 | **Done (tested)** | Verified in **CI run `48685424834`** (`https://github.com/hamz5ashah/Romi_virtualization_suite/actions/runs/48685424834`, all 4 jobs green) on `windows-2025` job summary: `HypervisorPlatform State: Enabled`; `Win32_ComputerSystem.HypervisorPresent: True`; `WHvGetCapability(WHvCapabilityCodeHypervisorPresent) -> HRESULT=0x00000000, HypervisorPresent=True, Written=4`; `GUEST OUTPUT: "OK\n"`; `test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s`. **Scope:** real-mode, one vCPU, writes `"OK\n"` to COM1 (`0x3F8`) and halts. No interrupts, no 64-bit mode, no kernel boot yet (`M1`). |
 
 ---
 
 ## CI Runs Ledger
 
-- `M0-07` & `M0-08` (`.github/workflows/ci.yml` on `ubuntu-24.04` & `windows-2025`): **Green — CI run `48478584852`** (`https://github.com/hamz5ashah/Romi_virtualization_suite/actions/runs/48478584852`; prior run #5, commit `25b3d49`) (`cargo fmt --check`, `cargo clippy -D warnings`, `cargo build`, `cargo test --workspace`, `cargo-deny`, `cargo-audit`, and CycloneDX SBOM).
-- `M0-09` (`/dev/kvm` real-mode `"OK\n"` guest test via `ci.yml` on `ubuntu-24.04`): **In progress** — Historical run `48307294230` predates `GUEST OUTPUT: "OK\n"` output; awaiting pasted Linux KVM guest test lines from **CI run `48478584852`** confirming `GUEST OUTPUT: "OK\n"` and `1 passed`.
-- `M0-10` (WHP real-mode `"OK\n"` guest test via `ci.yml` on `windows-2025`): **In progress** — Historical run `48472588039` (`cc7877d`) predates `ROMI_REQUIRE_HV=1` and `GUEST OUTPUT: "OK\n"`; awaiting pasted Windows diagnostic lines and Windows WHP guest test lines from **CI run `48478584852`** confirming the diagnostic AND `GUEST OUTPUT: "OK\n"` and `1 passed`.
-- Virtualization host probe (`virt-probe.yml`, prior run `48203885262`): superseded by the `ROMI_REQUIRE_HV=1` gate in `ci.yml`, run above (`https://github.com/hamz5ashah/Romi_virtualization_suite/actions/runs/48478584852`).
+- `M0-07` & `M0-08` (`.github/workflows/ci.yml` on `ubuntu-24.04` & `windows-2025`): **Green — CI run `48685424834`** (`https://github.com/hamz5ashah/Romi_virtualization_suite/actions/runs/48685424834`, all 4 jobs green; prior run #5, commit `25b3d49`). SBOM artifact `romi-cyclonedx-sbom`, `sha256:d3d2e0be776bc073b3558d37fb48cfd5bfc3f1e3bb85879e79cec6c875eed97c`.
+- `M0-09` (`/dev/kvm` real-mode `"OK\n"` guest test via `ci.yml` on `ubuntu-24.04`): **Passed — CI run `48685424834`** (`https://github.com/hamz5ashah/Romi_virtualization_suite/actions/runs/48685424834`, all 4 jobs green; prior run `48307294230`), job summary:
+  - `GUEST OUTPUT: "OK\n"`
+  - `test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.02s`
+  - Scope: real-mode, one vCPU, writes `"OK\n"` to COM1 (`0x3F8`) and halts. No interrupts, no 64-bit mode, no kernel boot yet (`M1`).
+- `M0-10` (WHP real-mode `"OK\n"` guest test via `ci.yml` on `windows-2025`): **Passed — CI run `48685424834`** (`https://github.com/hamz5ashah/Romi_virtualization_suite/actions/runs/48685424834`, all 4 jobs green), job summary:
+  - `HypervisorPlatform State: Enabled`
+  - `Win32_ComputerSystem.HypervisorPresent: True`
+  - `WHvGetCapability(WHvCapabilityCodeHypervisorPresent) -> HRESULT=0x00000000, HypervisorPresent=True, Written=4`
+  - `GUEST OUTPUT: "OK\n"`
+  - `test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s`
+  - Scope: real-mode, one vCPU, writes `"OK\n"` to COM1 (`0x3F8`) and halts. No interrupts, no 64-bit mode, no kernel boot yet (`M1`).
+- Virtualization host probe (`virt-probe.yml`, prior run `48203885262`): superseded by the `ROMI_REQUIRE_HV=1` gate and guest-output checks in `ci.yml` (`https://github.com/hamz5ashah/Romi_virtualization_suite/actions/runs/48685424834`).
 
 ---
 
@@ -51,6 +60,12 @@ Every unimplemented backend, decoding path, or UI surface in the repository is l
 | `STUB(romi):qt6-shell` | `ui/README.md` | `M2` | Held at `M0-06` wireframe approval gate |
 | `STUB(romi):hv-whp-mmio-size` | `crates/romi-hv/src/whp.rs` | `M1` | `WHvRunVpExitReasonMemoryAccess` hardcodes `size: 1` without decoding `InstructionBytes` |
 | `STUB(romi):hv-whp-mmio-value` | `crates/romi-hv/src/whp.rs` | `M1` | `WHvRunVpExitReasonMemoryAccess` hardcodes `value: 0` without decoding write operand |
+
+---
+
+## Known Issues
+
+- CI actions target Node.js 20 (deprecation warning). Update them only after verifying the new commit SHAs against the real action repositories.
 
 ---
 
