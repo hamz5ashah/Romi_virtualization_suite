@@ -9,13 +9,16 @@ use std::sync::{Arc, Mutex};
 
 use crate::error::{HvError, HvResult};
 use crate::memory::{validate_mapping, HostMemory, MemoryPermissions, MemoryRegion};
+pub use crate::regs::check_sregs_kernel_rules;
 use crate::regs::{DescriptorTable, SegmentReg, SpecialRegs, StandardRegs};
 use crate::traits::{Hypervisor, IoDirection, Vcpu, VirtualMachine, VmExit};
 
 const PAGE_SIZE: usize = 4096;
 const KVM_API_VERSION: c_int = 12;
 const KVM_CAP_USER_MEMORY: c_ulong = 3;
+const KVM_CAP_EXT_CPUID: c_ulong = 7;
 const KVM_MEM_READONLY: u32 = 1;
+const MAX_CPUID_ENTRIES: usize = 256;
 
 const KVM_EXIT_IO: u32 = 2;
 const KVM_EXIT_HLT: u32 = 5;
@@ -51,10 +54,17 @@ const fn kvm_iow<T>(nr: u32) -> c_ulong {
     (dir | sz | 0xAE00_u32 | nr) as c_ulong
 }
 
+const fn kvm_iowr<T>(nr: u32) -> c_ulong {
+    let dir = 3_u32 << 30;
+    let sz = (size_of::<T>() as u32) << 16;
+    (dir | sz | 0xAE00_u32 | nr) as c_ulong
+}
+
 const KVM_GET_API_VERSION: c_ulong = kvm_io(0x00);
 const KVM_CREATE_VM: c_ulong = kvm_io(0x01);
 const KVM_CHECK_EXTENSION: c_ulong = kvm_io(0x03);
 const KVM_GET_VCPU_MMAP_SIZE: c_ulong = kvm_io(0x04);
+const KVM_GET_SUPPORTED_CPUID: c_ulong = kvm_iowr::<KvmCpuidHeader>(0x05);
 const KVM_CREATE_VCPU: c_ulong = kvm_io(0x41);
 const KVM_SET_USER_MEMORY_REGION: c_ulong = kvm_iow::<KvmUserspaceMemoryRegion>(0x46);
 const KVM_RUN: c_ulong = kvm_io(0x80);
@@ -62,6 +72,7 @@ const KVM_GET_REGS: c_ulong = kvm_ior::<KvmRegs>(0x81);
 const KVM_SET_REGS: c_ulong = kvm_iow::<KvmRegs>(0x82);
 const KVM_GET_SREGS: c_ulong = kvm_ior::<KvmSregs>(0x83);
 const KVM_SET_SREGS: c_ulong = kvm_iow::<KvmSregs>(0x84);
+const KVM_SET_CPUID2: c_ulong = kvm_iow::<KvmCpuidHeader>(0x90);
 
 extern "C" {
     fn open(path: *const c_char, oflag: c_int, ...) -> c_int;
@@ -86,6 +97,33 @@ struct KvmUserspaceMemoryRegion {
     guest_phys_addr: u64,
     memory_size: u64,
     userspace_addr: u64,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct KvmCpuidHeader {
+    nent: u32,
+    padding: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct KvmCpuidEntry2 {
+    function: u32,
+    index: u32,
+    flags: u32,
+    eax: u32,
+    ebx: u32,
+    ecx: u32,
+    edx: u32,
+    padding: [u32; 3],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone)]
+struct KvmCpuid2Buffer {
+    header: KvmCpuidHeader,
+    entries: [KvmCpuidEntry2; MAX_CPUID_ENTRIES],
 }
 
 #[repr(C)]
@@ -311,11 +349,47 @@ struct KvmRunMmio {
 }
 
 #[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct KvmRunFailEntry {
+    hardware_entry_failure_reason: u64,
+    cpu: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct KvmRunInternalError {
+    suberror: u32,
+    ndata: u32,
+    data: [u64; 16],
+}
+
+#[repr(C)]
 #[derive(Clone, Copy)]
 union KvmRunExitUnion {
     io: KvmRunIo,
     mmio: KvmRunMmio,
+    fail_entry: KvmRunFailEntry,
+    internal: KvmRunInternalError,
     padding: [u8; 256],
+}
+
+fn apply_special_regs_to_kvm_sregs(raw: &mut KvmSregs, sregs: &SpecialRegs) {
+    raw.cs = KvmSegment::from(&sregs.cs);
+    raw.ds = KvmSegment::from(&sregs.ds);
+    raw.es = KvmSegment::from(&sregs.es);
+    raw.fs = KvmSegment::from(&sregs.fs);
+    raw.gs = KvmSegment::from(&sregs.gs);
+    raw.ss = KvmSegment::from(&sregs.ss);
+    raw.tr = KvmSegment::from(&sregs.tr);
+    raw.ldt = KvmSegment::from(&sregs.ldt);
+    raw.gdt = KvmDtable::from(&sregs.gdt);
+    raw.idt = KvmDtable::from(&sregs.idt);
+    raw.cr0 = sregs.cr0;
+    raw.cr2 = sregs.cr2;
+    raw.cr3 = sregs.cr3;
+    raw.cr4 = sregs.cr4;
+    raw.cr8 = sregs.cr8;
+    raw.efer = sregs.efer;
 }
 
 #[repr(C)]
@@ -503,10 +577,34 @@ impl Hypervisor for KvmHypervisor {
             return Err(kvm_backend_err!("KVM_CREATE_VM"));
         };
 
+        // Query host-supported CPUID entries so new vCPUs expose Long Mode (`LM`) and `PAE`.
+        // SAFETY: `self.kvm_fd` is open and `KVM_CHECK_EXTENSION` takes a `c_ulong` cap ID.
+        let ext_cpuid = unsafe { ioctl(self.kvm_fd.raw(), KVM_CHECK_EXTENSION, KVM_CAP_EXT_CPUID) };
+        let supported_cpuid = if ext_cpuid > 0 {
+            let mut buf = Box::new(KvmCpuid2Buffer {
+                header: KvmCpuidHeader {
+                    nent: u32::try_from(MAX_CPUID_ENTRIES).unwrap_or(u32::MAX),
+                    padding: 0,
+                },
+                entries: [KvmCpuidEntry2::default(); MAX_CPUID_ENTRIES],
+            });
+            let buf_ptr: *mut KvmCpuid2Buffer = &mut *buf;
+            // SAFETY: `self.kvm_fd` is open and `buf_ptr` points to a contiguous
+            // `KvmCpuidHeader` followed by `MAX_CPUID_ENTRIES` `KvmCpuidEntry2` slots.
+            let cpuid_rc = unsafe { ioctl(self.kvm_fd.raw(), KVM_GET_SUPPORTED_CPUID, buf_ptr) };
+            if cpuid_rc < 0 {
+                return Err(kvm_backend_err!("KVM_GET_SUPPORTED_CPUID"));
+            }
+            Some(buf)
+        } else {
+            None
+        };
+
         Ok(KvmVm {
             inner: Arc::new(Mutex::new(KvmVmInner {
                 vm_fd,
                 vcpu_mmap_size: self.vcpu_mmap_size,
+                supported_cpuid,
                 slots: BTreeMap::new(),
                 vcpu_ids: BTreeSet::new(),
             })),
@@ -524,6 +622,7 @@ struct MappedKvmSlot {
 struct KvmVmInner {
     vm_fd: KvmFd,
     vcpu_mmap_size: usize,
+    supported_cpuid: Option<Box<KvmCpuid2Buffer>>,
     slots: BTreeMap<u32, MappedKvmSlot>,
     vcpu_ids: BTreeSet<u32>,
 }
@@ -657,6 +756,16 @@ impl VirtualMachine for KvmVm {
         let Some(vcpu_fd) = KvmFd::from_raw(raw_vcpu) else {
             return Err(kvm_backend_err!("KVM_CREATE_VCPU"));
         };
+
+        if let Some(ref cpuid) = guard.supported_cpuid {
+            let cpuid_ptr: *const KvmCpuid2Buffer = &**cpuid;
+            // SAFETY: `vcpu_fd` is open before first `KVM_RUN`, and `cpuid_ptr` holds `nent`
+            // entries returned by `KVM_GET_SUPPORTED_CPUID`.
+            let cpuid_rc = unsafe { ioctl(vcpu_fd.raw(), KVM_SET_CPUID2, cpuid_ptr) };
+            if cpuid_rc < 0 {
+                return Err(kvm_backend_err!("KVM_SET_CPUID2"));
+            }
+        }
 
         let mmap_len = guard.vcpu_mmap_size;
         // SAFETY: `vcpu_fd` is an open KVM vCPU descriptor and `mmap_len >= size_of::<KvmRun>()`.
@@ -825,14 +934,28 @@ impl Vcpu for KvmVcpu {
             }
             KVM_EXIT_HLT => Ok(VmExit::Hlt),
             KVM_EXIT_SHUTDOWN => Ok(VmExit::Shutdown),
-            KVM_EXIT_FAIL_ENTRY => Ok(VmExit::Unhandled {
-                reason: KVM_EXIT_FAIL_ENTRY,
-                detail: "KVM_EXIT_FAIL_ENTRY (invalid guest VMCS/VMCB entry state)",
-            }),
-            KVM_EXIT_INTERNAL_ERROR => Ok(VmExit::Unhandled {
-                reason: KVM_EXIT_INTERNAL_ERROR,
-                detail: "KVM_EXIT_INTERNAL_ERROR",
-            }),
+            KVM_EXIT_FAIL_ENTRY => {
+                // SAFETY: `exit_reason == KVM_EXIT_FAIL_ENTRY` makes `exit.fail_entry` active.
+                let fail = unsafe { (*self.kvm_run).exit.fail_entry };
+                Err(HvError::FailEntry {
+                    hardware_entry_failure_reason: fail.hardware_entry_failure_reason,
+                    cpu: fail.cpu,
+                })
+            }
+            KVM_EXIT_INTERNAL_ERROR => {
+                // SAFETY: `exit_reason == KVM_EXIT_INTERNAL_ERROR` makes `exit.internal` active.
+                let internal = unsafe { (*self.kvm_run).exit.internal };
+                Err(HvError::InternalError {
+                    suberror: internal.suberror,
+                    ndata: internal.ndata,
+                    data: [
+                        internal.data[0],
+                        internal.data[1],
+                        internal.data[2],
+                        internal.data[3],
+                    ],
+                })
+            }
             other => Ok(VmExit::Unhandled {
                 reason: other,
                 detail: "untranslated KVM_EXIT reason",
@@ -904,6 +1027,18 @@ impl Vcpu for KvmVcpu {
     }
 
     fn set_sregs(&mut self, sregs: &SpecialRegs) -> HvResult<()> {
+        if let Err(rule_msg) = check_sregs_kernel_rules(sregs) {
+            return Err(HvError::InvalidSpecialRegs {
+                code: 22,
+                context: rule_msg,
+                cr0: sregs.cr0,
+                cr3: sregs.cr3,
+                cr4: sregs.cr4,
+                efer: sregs.efer,
+                cs_l: sregs.cs.l,
+            });
+        }
+
         let mut raw = KvmSregs::default();
         let sregs_get_ptr: *mut KvmSregs = &mut raw;
         // Kernel expects 3rd arg: `*mut KvmSregs` (312-byte writable output struct).
@@ -913,29 +1048,26 @@ impl Vcpu for KvmVcpu {
             return Err(kvm_backend_err!("KVM_GET_SREGS"));
         }
 
-        raw.cs = KvmSegment::from(&sregs.cs);
-        raw.ds = KvmSegment::from(&sregs.ds);
-        raw.es = KvmSegment::from(&sregs.es);
-        raw.fs = KvmSegment::from(&sregs.fs);
-        raw.gs = KvmSegment::from(&sregs.gs);
-        raw.ss = KvmSegment::from(&sregs.ss);
-        raw.tr = KvmSegment::from(&sregs.tr);
-        raw.ldt = KvmSegment::from(&sregs.ldt);
-        raw.gdt = KvmDtable::from(&sregs.gdt);
-        raw.idt = KvmDtable::from(&sregs.idt);
-        raw.cr0 = sregs.cr0;
-        raw.cr2 = sregs.cr2;
-        raw.cr3 = sregs.cr3;
-        raw.cr4 = sregs.cr4;
-        raw.cr8 = sregs.cr8;
-        raw.efer = sregs.efer;
+        apply_special_regs_to_kvm_sregs(&mut raw, sregs);
 
         let sregs_set_ptr: *const KvmSregs = &raw;
         // Kernel expects 3rd arg: `*const KvmSregs` (312-byte initialized input struct).
         // SAFETY: `self.vcpu_fd` is open and `sregs_set_ptr` is initialized for `KVM_SET_SREGS`.
         let rc = unsafe { ioctl(self.vcpu_fd.raw(), KVM_SET_SREGS, sregs_set_ptr) };
         if rc < 0 {
-            return Err(kvm_backend_err!("KVM_SET_SREGS"));
+            let code = io::Error::last_os_error().raw_os_error().unwrap_or(-1);
+            if code == 22 {
+                return Err(HvError::InvalidSpecialRegs {
+                    code,
+                    context: "EINVAL in KVM_SET_SREGS",
+                    cr0: raw.cr0,
+                    cr3: raw.cr3,
+                    cr4: raw.cr4,
+                    efer: raw.efer,
+                    cs_l: raw.cs.l != 0,
+                });
+            }
+            return Err(kvm_backend_err!("KVM_SET_SREGS", code));
         }
         Ok(())
     }
@@ -946,10 +1078,14 @@ mod tests {
     use std::mem::{offset_of, size_of};
 
     use super::*;
+    use crate::conformance::configure_long_mode_sregs;
 
     #[test]
     fn kvm_uapi_struct_sizes_and_ioctls_match_linux_x86_64() {
         assert_eq!(size_of::<KvmUserspaceMemoryRegion>(), 32);
+        assert_eq!(size_of::<KvmCpuidHeader>(), 8);
+        assert_eq!(size_of::<KvmCpuidEntry2>(), 40);
+        assert_eq!(offset_of!(KvmCpuid2Buffer, entries), 8);
         assert_eq!(size_of::<KvmRegs>(), 144);
         assert_eq!(size_of::<KvmSegment>(), 24);
         assert_eq!(size_of::<KvmDtable>(), 16);
@@ -958,12 +1094,16 @@ mod tests {
         assert_eq!(offset_of!(KvmRun, exit), 32);
         assert_eq!(size_of::<KvmRunIo>(), 16);
         assert_eq!(size_of::<KvmRunMmio>(), 24);
+        assert_eq!(size_of::<KvmRunInternalError>(), 136);
+        assert_eq!(size_of::<KvmRunExitUnion>(), 256);
 
         assert_eq!(KVM_GET_API_VERSION, 0x0000_AE00);
         assert_eq!(KVM_CREATE_VM, 0x0000_AE01);
         assert_eq!(KVM_CHECK_EXTENSION, 0x0000_AE03);
         assert_eq!(KVM_CAP_USER_MEMORY, 3);
+        assert_eq!(KVM_CAP_EXT_CPUID, 7);
         assert_eq!(KVM_GET_VCPU_MMAP_SIZE, 0x0000_AE04);
+        assert_eq!(KVM_GET_SUPPORTED_CPUID, 0xC008_AE05);
         assert_eq!(KVM_CREATE_VCPU, 0x0000_AE41);
         assert_eq!(KVM_SET_USER_MEMORY_REGION, 0x4020_AE46);
         assert_eq!(KVM_RUN, 0x0000_AE80);
@@ -971,6 +1111,34 @@ mod tests {
         assert_eq!(KVM_SET_REGS, 0x4090_AE82);
         assert_eq!(KVM_GET_SREGS, 0x8138_AE83);
         assert_eq!(KVM_SET_SREGS, 0x4138_AE84);
+        assert_eq!(KVM_SET_CPUID2, 0x4008_AE90);
+    }
+
+    #[test]
+    fn set_sregs_rmw_preserves_kernel_managed_fields_and_long_mode_widths() {
+        let mut raw = KvmSregs {
+            apic_base: 0x0000_0000_FEE0_0900,
+            interrupt_bitmap: [0x1111, 0x2222, 0x3333, 0x4444],
+            cr0: 0x6000_0010,
+            ..KvmSregs::default()
+        };
+
+        let initial = SpecialRegs::from(raw);
+        let long_mode = configure_long_mode_sregs(initial, 0x1000, 0x4000);
+        assert_eq!(check_sregs_kernel_rules(&long_mode), Ok(()));
+
+        apply_special_regs_to_kvm_sregs(&mut raw, &long_mode);
+
+        assert_eq!(raw.apic_base, 0x0000_0000_FEE0_0900);
+        assert_eq!(raw.interrupt_bitmap, [0x1111, 0x2222, 0x3333, 0x4444]);
+        assert_eq!(raw.cr0, 0xE000_0011);
+        assert_eq!(raw.cr3, 0x1000);
+        assert_eq!(raw.cr4, 0x20);
+        assert_eq!(raw.efer, 0x500);
+        assert_eq!(raw.cs.l, 1);
+        assert_eq!(raw.cs.db, 0);
+        assert_eq!(raw.cs.present, 1);
+        assert_eq!(raw.cs.unusable, 0);
     }
 
     #[test]

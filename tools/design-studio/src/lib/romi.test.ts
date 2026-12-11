@@ -212,6 +212,7 @@ test('repository artifacts exist on disk: ADRs 0001-0008, threat model, CI, virt
     'tools/deny.toml',
     '.github/workflows/ci.yml',
     '.github/workflows/format.yml',
+    '.github/workflows/format-fix.yml',
     '.github/workflows/virt-probe.yml',
     'docs/design/wireframes/01-main-window.svg',
     'docs/design/wireframes/02-vm-console.svg',
@@ -348,12 +349,14 @@ test('CI workflow pins every uses: entry to a 40-char commit SHA, checks /dev/kv
   assert.ok(formatYml.includes('cargo fmt --all -- --check'));
 
   const workflowDir = path.join(repoRoot, '.github/workflows');
-  for (const wf of fs.readdirSync(workflowDir)) {
-    const content = fs.readFileSync(path.join(workflowDir, wf), 'utf8');
-    assert.equal(/\bgit\s+(commit|push)\b/i.test(content), false, `${wf} must never run git commit or git push`);
-    assert.equal(/contents:\s*write/i.test(content), false, `${wf} must not request contents: write`);
-    assert.equal(/auto-commit|add-and-commit/i.test(content), false, `${wf} must not use an auto-commit action`);
-  }
+  const workflowFiles = fs.readdirSync(workflowDir).map((wf) => ({
+    name: wf,
+    content: fs.readFileSync(path.join(workflowDir, wf), 'utf8'),
+  }));
+  const formatFix = workflowFiles.find((wf) => wf.name === 'format-fix.yml');
+  assert.ok(formatFix, 'Expected .github/workflows/format-fix.yml to exist');
+  const otherWorkflows = workflowFiles.filter((wf) => wf.name !== 'format-fix.yml');
+  assertValidFormatFixWorkflow(formatFix.content, otherWorkflows);
 
   const toolchainToml = fs.readFileSync(path.join(repoRoot, 'rust-toolchain.toml'), 'utf8');
   const channelMatch = toolchainToml.match(/channel = "(\d+)\.(\d+)\.(\d+)"/);
@@ -363,6 +366,152 @@ test('CI workflow pins every uses: entry to a 40-char commit SHA, checks /dev/kv
   assert.ok(toolchainToml.includes('"rustfmt"') && toolchainToml.includes('"clippy"'));
   assert.ok(ci.includes('rust-toolchain.toml'), 'ci.yml should resolve exact channel from rust-toolchain.toml');
   assert.ok(ci.includes('rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998'), 'ci.yml must keep cargo-audit intact');
+});
+
+function assertValidFormatFixWorkflow(
+  formatFixContent: string,
+  otherWorkflows: Array<{ name: string; content: string }>
+): void {
+  for (const wf of otherWorkflows) {
+    assert.equal(
+      /\bgit\s+(commit|push)\b/i.test(wf.content),
+      false,
+      `${wf.name} must never run git commit or git push`
+    );
+    assert.equal(
+      /contents:\s*write/i.test(wf.content),
+      false,
+      `${wf.name} must not request contents: write`
+    );
+    assert.equal(
+      /auto-commit|add-and-commit/i.test(wf.content),
+      false,
+      `${wf.name} must not use an auto-commit action`
+    );
+  }
+
+  assert.equal(
+    /auto-commit|add-and-commit/i.test(formatFixContent),
+    false,
+    'format-fix.yml must not use an auto-commit action'
+  );
+
+  // Trigger must be workflow_dispatch only (no push, pull_request, or schedule).
+  const lines = formatFixContent.split(/\r?\n/);
+  const onIdx = lines.findIndex((l) => /^on:\s*/.test(l));
+  assert.ok(onIdx !== -1, 'format-fix.yml must define an on: trigger');
+  const onBlockLines = [lines[onIdx]];
+  for (let i = onIdx + 1; i < lines.length; i += 1) {
+    if (/^[A-Za-z0-9_-]+:/.test(lines[i])) break;
+    onBlockLines.push(lines[i]);
+  }
+  const onBlock = onBlockLines.join('\n');
+  assert.match(onBlock, /\bworkflow_dispatch\b/, 'format-fix.yml trigger must be workflow_dispatch');
+  assert.equal(
+    /\b(push|pull_request|pull_request_target|schedule|workflow_call|workflow_run)\b/.test(onBlock),
+    false,
+    'format-fix.yml must only trigger on workflow_dispatch (no push, pull_request, or schedule)'
+  );
+
+  // Steps must run `cargo fmt --all` (without --check) before any git commit.
+  const fmtMatch = formatFixContent.match(/\bcargo\s+fmt\s+--all(?!\s+--\s+--check)\b/);
+  const commitMatch = formatFixContent.match(/\bgit\s+commit\b/);
+  assert.ok(fmtMatch?.index !== undefined, 'format-fix.yml must run cargo fmt --all');
+  assert.ok(
+    commitMatch?.index === undefined || fmtMatch.index < commitMatch.index,
+    'format-fix.yml must run cargo fmt --all before any git commit'
+  );
+
+  // Any git commit must use the exact commit message "Apply rustfmt (Linux)".
+  const commitLines = lines.filter((l) => /\bgit\s+commit\b/.test(l));
+  assert.ok(commitLines.length > 0, 'format-fix.yml must contain the rustfmt commit step');
+  for (const commitLine of commitLines) {
+    assert.ok(
+      commitLine.includes('"Apply rustfmt (Linux)"'),
+      `format-fix.yml commit message must be "Apply rustfmt (Linux)", got: ${commitLine.trim()}`
+    );
+  }
+
+  // Every uses: in format-fix.yml must be pinned to a 40-char SHA.
+  const usesLines = lines
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith('uses:') || l.startsWith('- uses:'));
+  assert.ok(usesLines.length >= 1, 'Expected at least 1 pinned uses: entry in format-fix.yml');
+  for (const line of usesLines) {
+    assert.match(
+      line,
+      /uses:\s+[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[0-9a-f]{40}(\s+#.*)?$/,
+      `format-fix.yml action must be pinned to a 40-char commit SHA: ${line}`
+    );
+  }
+}
+
+test('format-fix.yml commit exception fails if any safety condition is broken', () => {
+  const workflowDir = path.join(repoRoot, '.github/workflows');
+  const formatFix = fs.readFileSync(path.join(workflowDir, 'format-fix.yml'), 'utf8');
+  const otherWorkflows = fs
+    .readdirSync(workflowDir)
+    .filter((wf) => wf !== 'format-fix.yml')
+    .map((wf) => ({
+      name: wf,
+      content: fs.readFileSync(path.join(workflowDir, wf), 'utf8'),
+    }));
+
+  assertValidFormatFixWorkflow(formatFix, otherWorkflows);
+
+  // 1. Trigger widened beyond workflow_dispatch (push / pull_request / schedule)
+  assert.throws(() =>
+    assertValidFormatFixWorkflow(formatFix.replace('on: workflow_dispatch', 'on: [workflow_dispatch, push]'), otherWorkflows)
+  );
+  assert.throws(() =>
+    assertValidFormatFixWorkflow(
+      formatFix.replace('on: workflow_dispatch', 'on:\n  workflow_dispatch:\n  pull_request:'),
+      otherWorkflows
+    )
+  );
+  assert.throws(() =>
+    assertValidFormatFixWorkflow(
+      formatFix.replace('on: workflow_dispatch', 'on:\n  workflow_dispatch:\n  schedule:\n    - cron: "0 0 * * *"'),
+      otherWorkflows
+    )
+  );
+
+  // 2. Another workflow gains contents: write
+  assert.throws(() =>
+    assertValidFormatFixWorkflow(formatFix, [
+      ...otherWorkflows,
+      { name: 'rogue.yml', content: 'permissions:\n  contents: write\n' },
+    ])
+  );
+
+  // 3. Commit happens before `cargo fmt --all` or fmt step missing
+  assert.throws(() =>
+    assertValidFormatFixWorkflow(formatFix.replace('cargo fmt --all', 'echo skip'), otherWorkflows)
+  );
+  assert.throws(() =>
+    assertValidFormatFixWorkflow(
+      formatFix
+        .replace('cargo fmt --all', 'echo placeholder')
+        .replace('git push', 'git push\n      - run: cargo fmt --all'),
+      otherWorkflows
+    )
+  );
+
+  // 4. Commit message altered
+  assert.throws(() =>
+    assertValidFormatFixWorkflow(
+      formatFix.replace('"Apply rustfmt (Linux)"', '"chore: autoformat"'),
+      otherWorkflows
+    )
+  );
+
+  // 5. Unpinned uses: tag
+  assert.throws(() =>
+    assertValidFormatFixWorkflow(
+      formatFix.replace('11d5960a326750d5838078e36cf38b85af677262', 'v4'),
+      otherWorkflows
+    )
+  );
 });
 
 test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside kvm/whp, implements KVM + WHP OK\\n tests, and tracks honest status', async () => {

@@ -2,7 +2,7 @@
 
 use crate::error::HvError;
 use crate::memory::{HostMemory, MemoryPermissions};
-use crate::regs::{DescriptorTable, StandardRegs};
+use crate::regs::{check_sregs_kernel_rules, DescriptorTable, SpecialRegs, StandardRegs};
 use crate::traits::{Hypervisor, IoDirection, Vcpu, VirtualMachine, VmExit};
 
 const COM1_DATA: u16 = 0x03F8;
@@ -256,11 +256,6 @@ pub fn assert_long_mode_com1_pio_and_hlt<H: Hypervisor>(hv: &H) -> Vec<u8> {
 
     const PTE_PRESENT_RW: u64 = 0x03;
     const PDE_PRESENT_RW_2M: u64 = 0x83;
-    const CR0_PE: u64 = 1 << 0;
-    const CR0_PG: u64 = 1 << 31;
-    const CR4_PAE: u64 = 1 << 5;
-    const EFER_LME: u64 = 1 << 8;
-    const EFER_LMA: u64 = 1 << 10;
 
     let mut vm = hv.create_vm().expect("create_vm should succeed");
     let mem = HostMemory::new_zeroed(6 * 4096).expect("allocate 24 KiB guest RAM");
@@ -315,14 +310,63 @@ pub fn assert_long_mode_com1_pio_and_hlt<H: Hypervisor>(hv: &H) -> Vec<u8> {
         .expect("map long-mode guest RAM");
 
     let mut vcpu = vm.create_vcpu(0).expect("create vcpu 0");
-    let mut sregs = vcpu.get_sregs().expect("get initial sregs");
+    let init_sregs = vcpu.get_sregs().expect("get initial sregs");
+    let sregs = configure_long_mode_sregs(init_sregs, PML4_ADDR, GDT_ADDR);
 
-    sregs.cr3 = PML4_ADDR;
+    vcpu.set_sregs(&sregs).expect("set 64-bit long-mode sregs");
+
+    let init_regs = StandardRegs {
+        rip: STUB_ADDR,
+        rsp: STACK_TOP,
+        rflags: 0x0002,
+        ..StandardRegs::default()
+    };
+    vcpu.set_regs(&init_regs)
+        .expect("set 64-bit long-mode regs");
+
+    let mut serial_out = Vec::new();
+    let mut halted = false;
+    for _ in 0..32 {
+        match vcpu.run().expect("run 64-bit long-mode vcpu") {
+            VmExit::Pio {
+                direction: IoDirection::Out,
+                port: COM1_DATA,
+                size: 1,
+                value,
+            } => {
+                serial_out.push((value & 0xFF) as u8);
+            }
+            VmExit::Hlt => {
+                halted = true;
+                break;
+            }
+            other => panic!("unexpected VM exit during 64-bit long-mode test: {other:?}"),
+        }
+    }
+
+    assert!(halted, "64-bit guest must stop on VmExit::Hlt");
+    assert_eq!(serial_out, b"OK64\n");
+    serial_out
+}
+
+/// Applies the 64-bit long-mode control registers, GDT, and segment selectors used by the test.
+pub fn configure_long_mode_sregs(
+    mut sregs: SpecialRegs,
+    pml4_addr: u64,
+    gdt_addr: u64,
+) -> SpecialRegs {
+    const CR0_PE: u64 = 1 << 0;
+    const CR0_PG: u64 = 1 << 31;
+    const CR4_PAE: u64 = 1 << 5;
+    const EFER_LME: u64 = 1 << 8;
+    const EFER_LMA: u64 = 1 << 10;
+
+    sregs.cr3 = pml4_addr;
     sregs.cr4 |= CR4_PAE;
     sregs.efer |= EFER_LME | EFER_LMA;
     sregs.cr0 |= CR0_PE | CR0_PG;
     sregs.gdt = DescriptorTable {
-        base: GDT_ADDR,
+        base: gdt_addr,
         limit: 23,
     };
 
@@ -370,38 +414,20 @@ pub fn assert_long_mode_com1_pio_and_hlt<H: Hypervisor>(hv: &H) -> Vec<u8> {
     sregs.tr.g = false;
     sregs.tr.avl = false;
 
-    vcpu.set_sregs(&sregs).expect("set 64-bit long-mode sregs");
+    sregs
+}
 
-    let init_regs = StandardRegs {
-        rip: STUB_ADDR,
-        rsp: STACK_TOP,
-        rflags: 0x0002,
-        ..StandardRegs::default()
-    };
-    vcpu.set_regs(&init_regs)
-        .expect("set 64-bit long-mode regs");
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let mut serial_out = Vec::new();
-    let mut halted = false;
-    for _ in 0..32 {
-        match vcpu.run().expect("run 64-bit long-mode vcpu") {
-            VmExit::Pio {
-                direction: IoDirection::Out,
-                port: COM1_DATA,
-                size: 1,
-                value,
-            } => {
-                serial_out.push((value & 0xFF) as u8);
-            }
-            VmExit::Hlt => {
-                halted = true;
-                break;
-            }
-            other => panic!("unexpected VM exit during 64-bit long-mode test: {other:?}"),
-        }
+    #[test]
+    fn long_mode_conformance_sregs_satisfies_kvm_kernel_rules() {
+        let initial = SpecialRegs {
+            cr0: 0x6000_0010,
+            ..SpecialRegs::default()
+        };
+        let sregs = configure_long_mode_sregs(initial, 0x1000, 0x4000);
+        assert_eq!(check_sregs_kernel_rules(&sregs), Ok(()));
     }
-
-    assert!(halted, "64-bit guest must stop on VmExit::Hlt");
-    assert_eq!(serial_out, b"OK64\n");
-    serial_out
 }

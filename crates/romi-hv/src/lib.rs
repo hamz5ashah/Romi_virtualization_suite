@@ -24,7 +24,7 @@ pub use error::{HvError, HvResult};
 #[cfg(target_os = "linux")]
 pub use kvm::{KvmHypervisor, KvmVcpu, KvmVm};
 pub use memory::{validate_mapping, HostMemory, MemoryPermissions, MemoryRegion};
-pub use regs::{DescriptorTable, SegmentReg, SpecialRegs, StandardRegs};
+pub use regs::{check_sregs_kernel_rules, DescriptorTable, SegmentReg, SpecialRegs, StandardRegs};
 pub use traits::{Hypervisor, IoDirection, Vcpu, VirtualMachine, VmExit};
 #[cfg(target_os = "windows")]
 pub use whp::{WhpHypervisor, WhpVcpu, WhpVm};

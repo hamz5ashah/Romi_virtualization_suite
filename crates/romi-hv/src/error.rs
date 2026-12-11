@@ -33,6 +33,27 @@ pub enum HvError {
     UnsupportedApiVersion { found: i32, expected: i32 },
     /// OS hypervisor API returned a platform error code.
     BackendFailure { code: i32, context: &'static str },
+    /// Special register configuration failed kernel validation or `KVM_SET_SREGS`.
+    InvalidSpecialRegs {
+        code: i32,
+        context: &'static str,
+        cr0: u64,
+        cr3: u64,
+        cr4: u64,
+        efer: u64,
+        cs_l: bool,
+    },
+    /// KVM exited on hardware VM-entry failure (`KVM_EXIT_FAIL_ENTRY`).
+    FailEntry {
+        hardware_entry_failure_reason: u64,
+        cpu: u32,
+    },
+    /// KVM exited on an internal hypervisor error (`KVM_EXIT_INTERNAL_ERROR`).
+    InternalError {
+        suberror: u32,
+        ndata: u32,
+        data: [u64; 4],
+    },
 }
 
 impl fmt::Display for HvError {
@@ -69,6 +90,51 @@ impl fmt::Display for HvError {
             }
             Self::BackendFailure { code, context } => {
                 write!(f, "hypervisor backend error ({code}) in {context}")
+            }
+            Self::InvalidSpecialRegs {
+                code,
+                context,
+                cr0,
+                cr3,
+                cr4,
+                efer,
+                cs_l,
+            } => {
+                write!(
+                    f,
+                    "hypervisor special-regs error ({code}) in {context}: \
+                     cr0=0x{cr0:016x}, cr3=0x{cr3:016x}, cr4=0x{cr4:016x}, \
+                     efer=0x{efer:016x}, cs.l={cs_l}"
+                )
+            }
+            Self::FailEntry {
+                hardware_entry_failure_reason,
+                cpu,
+            } => {
+                write!(
+                    f,
+                    "KVM_EXIT_FAIL_ENTRY on cpu {cpu}: \
+                     hardware_entry_failure_reason=0x{hardware_entry_failure_reason:016x}"
+                )
+            }
+            Self::InternalError {
+                suberror,
+                ndata,
+                data,
+            } => {
+                let kind = match *suberror {
+                    1 => "KVM_INTERNAL_ERROR_EMULATION",
+                    2 => "KVM_INTERNAL_ERROR_SIMUL_INTP",
+                    3 => "KVM_INTERNAL_ERROR_DELIVERY_EVT",
+                    4 => "KVM_INTERNAL_ERROR_UNEXPECTED_VECTOR_ENTRY",
+                    _ => "UNKNOWN_SUBERROR",
+                };
+                write!(
+                    f,
+                    "KVM_EXIT_INTERNAL_ERROR ({kind}, suberror={suberror}, ndata={ndata}, \
+                     data=[0x{:x}, 0x{:x}, 0x{:x}, 0x{:x}])",
+                    data[0], data[1], data[2], data[3]
+                )
             }
         }
     }
