@@ -423,13 +423,19 @@ mod tests {
         uart.port_write(2, 1, u32::from(0xC0 | FCR_FIFO_ENABLE));
         assert!(uart.fifo_enabled());
         assert_eq!(uart.rx_fifo_trigger_bits(), 0xC0);
-        assert_eq!(uart.port_read(2, 1), u32::from(IIR_FIFO_16550A | IIR_NO_INT));
+        assert_eq!(
+            uart.port_read(2, 1),
+            u32::from(IIR_FIFO_16550A | IIR_NO_INT)
+        );
 
         // Enabling ETBEI asserts THRE interrupt once until IIR read acknowledges it.
         uart.port_write(1, 1, u32::from(IER_ETBEI));
         assert!(uart.irq_pending());
         assert_eq!(uart.port_read(2, 1), u32::from(IIR_FIFO_16550A | IIR_THRE));
-        assert_eq!(uart.port_read(2, 1), u32::from(IIR_FIFO_16550A | IIR_NO_INT));
+        assert_eq!(
+            uart.port_read(2, 1),
+            u32::from(IIR_FIFO_16550A | IIR_NO_INT)
+        );
 
         // RDA takes priority over THRE when input is queued.
         uart.port_write(1, 1, u32::from(IER_ERBFI | IER_ETBEI));
@@ -518,7 +524,11 @@ mod tests {
         assert_eq!(uart.port_read(6, 1) & 0xF0, 0xF0);
 
         // 3. FIFO enable & IIR 16550A identification bits (bits 7..6 = 0b11).
-        uart.port_write(2, 1, u32::from(FCR_FIFO_ENABLE | FCR_CLEAR_RX | FCR_CLEAR_TX));
+        uart.port_write(
+            2,
+            1,
+            u32::from(FCR_FIFO_ENABLE | FCR_CLEAR_RX | FCR_CLEAR_TX),
+        );
         let iir = uart.port_read(2, 1);
         assert_eq!(iir & 0xC0, u32::from(IIR_FIFO_16550A));
 

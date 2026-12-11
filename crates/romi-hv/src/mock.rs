@@ -615,7 +615,8 @@ mod tests {
         )
         .unwrap();
 
-        let stats = crate::conformance::run_until_halt(&mut vcpu, &mut bus).expect("run until halt");
+        let stats =
+            crate::conformance::run_until_halt(&mut vcpu, &mut bus).expect("run until halt");
         assert_eq!(stats.pio_in, 3);
         assert_eq!(stats.pio_out, 1);
         assert_eq!(*captured.lock().unwrap_or_else(|e| e.into_inner()), b"A");

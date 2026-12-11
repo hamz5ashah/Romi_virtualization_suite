@@ -594,9 +594,18 @@ mod tests {
     #[test]
     fn inject_pio_in_rax_updates_exact_width_and_preserves_upper_bits() {
         let base = 0x1122_3344_5566_7788;
-        assert_eq!(inject_pio_in_rax(base, 1, 0xFFFF_FFAA), Ok(0x1122_3344_5566_77AA));
-        assert_eq!(inject_pio_in_rax(base, 2, 0xFFFF_BEEF), Ok(0x1122_3344_5566_BEEF));
-        assert_eq!(inject_pio_in_rax(base, 4, 0xCAFE_BABE), Ok(0x0000_0000_CAFE_BABE));
+        assert_eq!(
+            inject_pio_in_rax(base, 1, 0xFFFF_FFAA),
+            Ok(0x1122_3344_5566_77AA)
+        );
+        assert_eq!(
+            inject_pio_in_rax(base, 2, 0xFFFF_BEEF),
+            Ok(0x1122_3344_5566_BEEF)
+        );
+        assert_eq!(
+            inject_pio_in_rax(base, 4, 0xCAFE_BABE),
+            Ok(0x0000_0000_CAFE_BABE)
+        );
         assert!(inject_pio_in_rax(base, 3, 0).is_err());
     }
 }
