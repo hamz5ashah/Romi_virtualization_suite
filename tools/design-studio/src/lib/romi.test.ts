@@ -194,6 +194,7 @@ test('repository artifacts exist on disk: ADRs 0001-0008, threat model, CI, virt
     'crates/romi-hv/src/whp.rs',
     'crates/romi-hv/tests/kvm_guest.rs',
     'crates/romi-hv/tests/whp_guest.rs',
+    'crates/romi-hv/tests/long_mode_guest.rs',
     'crates/romi-hv/tests/public_api.rs',
     'docs/third-party.md',
     'docs/threat-model/v1.md',
@@ -207,6 +208,7 @@ test('repository artifacts exist on disk: ADRs 0001-0008, threat model, CI, virt
     'docs/adr/ADR-0006-third-party-dependencies-and-sbom.md',
     'docs/adr/ADR-0007-windows-lazy-memory-restore.md',
     'docs/adr/ADR-0008-kvm-whp-ffi-strategy.md',
+    'docs/adr/ADR-0009-interrupts-and-timers-strategy.md',
     'tools/deny.toml',
     '.github/workflows/ci.yml',
     '.github/workflows/format.yml',
@@ -308,6 +310,8 @@ test('CI workflow pins every uses: entry to a 40-char commit SHA, checks /dev/kv
     'HypervisorPlatform',
     'WHvGetCapability',
     '--test whp_guest',
+    '--test long_mode_guest',
+    'OK64\\n',
     'ROMI_REQUIRE_HV',
     '--nocapture',
     'SKIPPED:',
@@ -377,6 +381,7 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
     'crates/romi-hv/src/mock.rs',
     'crates/romi-hv/tests/kvm_guest.rs',
     'crates/romi-hv/tests/whp_guest.rs',
+    'crates/romi-hv/tests/long_mode_guest.rs',
     'crates/romi-hv/tests/public_api.rs',
   ];
   for (const rel of forbidModules) {
@@ -448,6 +453,20 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
     'whp_guest.rs must enforce ROMI_REQUIRE_HV=1, eprintln SKIPPED if allowed, and print GUEST OUTPUT on pass'
   );
 
+  const longModeGuestTest = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/tests/long_mode_guest.rs'), 'utf8');
+  assert.ok(
+    longModeGuestTest.includes('assert_long_mode_com1_pio_and_hlt') &&
+      longModeGuestTest.includes('ROMI_REQUIRE_HV') &&
+      longModeGuestTest.includes('eprintln!("GUEST OUTPUT:'),
+    'long_mode_guest.rs must run shared assert_long_mode_com1_pio_and_hlt and print GUEST OUTPUT'
+  );
+
+  const conformanceRs = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/src/conformance.rs'), 'utf8');
+  assert.ok(
+    conformanceRs.includes('assert_long_mode_com1_pio_and_hlt') && conformanceRs.includes('b"OK64\\n"'),
+    'conformance.rs must contain shared 64-bit long-mode OK64\\n test'
+  );
+
   const thirdPartyMd = fs.readFileSync(path.join(repoRoot, 'docs/third-party.md'), 'utf8');
   assert.ok(
     thirdPartyMd.includes('`libc`') && thirdPartyMd.includes('`windows-sys`'),
@@ -458,10 +477,12 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
   assert.ok(
     statusMd.includes('25b3d49') &&
       statusMd.includes('48307294230') &&
+      statusMd.includes('48685424834') &&
+      statusMd.includes('M1-01') &&
       statusMd.includes('NOT a hypervisor backend') &&
       statusMd.includes('STUB(romi):hv-whp-mmio-size') &&
       statusMd.includes('STUB(romi):hv-whp-mmio-value'),
-    'STATUS.md must link runs, note mock is not a backend, and track WHP MMIO stubs in the ledger'
+    'STATUS.md must link runs, track M1-01, note mock is not a backend, and track WHP MMIO stubs in the ledger'
   );
 
   const { STATUS_ITEMS, STUB_LEDGER } = await import('./status');
@@ -470,10 +491,12 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
   const m08 = STATUS_ITEMS.find((i) => i.id === 'M0-08');
   const m09 = STATUS_ITEMS.find((i) => i.id === 'M0-09');
   const m10 = STATUS_ITEMS.find((i) => i.id === 'M0-10');
+  const m11 = STATUS_ITEMS.find((i) => i.id === 'M1-01');
   assert.equal(m06?.status, 'In progress');
   assert.equal(m08?.status, 'Done (tested)');
-  assert.equal(m09?.status, 'In progress');
-  assert.equal(m10?.status, 'In progress');
+  assert.equal(m09?.status, 'Done (tested)');
+  assert.equal(m10?.status, 'Done (tested)');
+  assert.equal(m11?.status, 'In progress');
   assert.ok(STUB_LEDGER.some((s) => s.marker === 'STUB(romi):hv-whp-mmio-size'));
   assert.ok(STUB_LEDGER.some((s) => s.marker === 'STUB(romi):hv-whp-mmio-value'));
 });

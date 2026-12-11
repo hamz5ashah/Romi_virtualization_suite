@@ -94,6 +94,34 @@ jobs:
             printf -- '- **Guest Output:** `%s`\n' "${guest_line}"
             printf -- '- **Cargo Result:** `%s`\n' "${result_line}"
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Run 64-bit long-mode COM1 guest test on KVM (M1-01, requires ROMI_REQUIRE_HV=1)
+        if: matrix.os == 'ubuntu-24.04'
+        env:
+          ROMI_REQUIRE_HV: "1"
+        run: |
+          set -o pipefail
+          if [ -e /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+            cargo test --workspace --test long_mode_guest -- --nocapture 2>&1 | tee long-mode-guest.log
+          else
+            echo "SKIPPED: /dev/kvm does not exist or is not rw on ubuntu-24.04; M1-01 cannot run." | tee long-mode-guest.log
+            exit 1
+          fi
+          if ! grep -Fq 'running 1 test' long-mode-guest.log; then
+            echo "ERROR: long-mode-guest.log is missing 'running 1 test' — 64-bit KVM guest test did not run." >&2
+            exit 1
+          fi
+          if ! grep -Fxq 'GUEST OUTPUT: "OK64\n"' long-mode-guest.log; then
+            echo "ERROR: long-mode-guest.log is missing 'GUEST OUTPUT: \"OK64\\n\"' — 64-bit KVM guest output evidence is absent." >&2
+            exit 1
+          fi
+          guest_line=$(grep -Fx 'GUEST OUTPUT: "OK64\n"' long-mode-guest.log | head -n 1)
+          result_line=$(grep -F 'test result:' long-mode-guest.log | tail -n 1 || true)
+          {
+            printf '### M1-01 64-bit Long-Mode Guest Evidence (%s)\n' "${{ matrix.os }}"
+            printf -- '- **OS:** `%s`\n' "${{ matrix.os }}"
+            printf -- '- **Guest Output:** `%s`\n' "${guest_line}"
+            printf -- '- **Cargo Result:** `%s`\n' "${result_line}"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Diagnose HypervisorPlatform feature and WHvGetCapability on Windows
         if: matrix.os == 'windows-2025'
         shell: pwsh
@@ -193,6 +221,53 @@ jobs:
           }
           @(
             "### WHP Guest Test Evidence (${{ matrix.os }})"
+            "- **OS:** ``${{ matrix.os }}``"
+            "- **Hypervisor Diagnostic:**"
+            ($diagLines | ForEach-Object { "  - ``$_``" })
+            "- **Guest Output:** ``$($guestLine.Trim())``"
+            "- **Cargo Result:** ``$resultText``"
+          ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+      - name: Run 64-bit long-mode COM1 guest test on WHP (M1-01, requires ROMI_REQUIRE_HV=1)
+        if: matrix.os == 'windows-2025'
+        shell: pwsh
+        env:
+          ROMI_REQUIRE_HV: "1"
+        run: |
+          $ErrorActionPreference = 'Continue'
+          cargo test --workspace --test long_mode_guest -- --nocapture 2>&1 |
+            ForEach-Object {
+              if ($_ -is [System.Management.Automation.ErrorRecord]) {
+                $_.ToString()
+              } else {
+                $_
+              }
+            } |
+            Tee-Object -FilePath long-mode-guest.log
+          $testExit = $LASTEXITCODE
+          if ($testExit -ne 0) {
+            Write-Error "ERROR: cargo test for long_mode_guest failed with exit code $testExit."
+            exit $testExit
+          }
+          $logLines = @(Get-Content -Path long-mode-guest.log)
+          $hasRunning = $logLines | Where-Object { $_.Contains('running 1 test') } | Select-Object -First 1
+          if (-not $hasRunning) {
+            Write-Error "ERROR: long-mode-guest.log is missing 'running 1 test' — 64-bit WHP guest test did not run."
+            exit 1
+          }
+          $guestLine = $logLines | Where-Object { $_.Trim() -eq 'GUEST OUTPUT: "OK64\n"' } | Select-Object -First 1
+          if (-not $guestLine) {
+            Write-Error 'ERROR: long-mode-guest.log is missing ''GUEST OUTPUT: "OK64\n"'' — 64-bit WHP guest output evidence is absent.'
+            exit 1
+          }
+          $resultLine = $logLines | Where-Object { $_.Contains('test result:') } | Select-Object -Last 1
+          $resultText = if ($resultLine) { $resultLine.Trim() } else { 'missing test result line' }
+          $diagLines = if (Test-Path whp-diag.txt) {
+            @(Get-Content -Path whp-diag.txt)
+          } else {
+            @('WHvGetCapability(WHvCapabilityCodeHypervisorPresent) diagnostic output unavailable')
+          }
+          @(
+            "### M1-01 64-bit Long-Mode Guest Evidence (${{ matrix.os }})"
             "- **OS:** ``${{ matrix.os }}``"
             "- **Hypervisor Diagnostic:**"
             ($diagLines | ForEach-Object { "  - ``$_``" })

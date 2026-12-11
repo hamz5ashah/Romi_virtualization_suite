@@ -2,7 +2,7 @@
 
 use crate::error::HvError;
 use crate::memory::{HostMemory, MemoryPermissions};
-use crate::regs::StandardRegs;
+use crate::regs::{DescriptorTable, StandardRegs};
 use crate::traits::{Hypervisor, IoDirection, Vcpu, VirtualMachine, VmExit};
 
 const COM1_DATA: u16 = 0x03F8;
@@ -44,6 +44,7 @@ pub fn run_conformance_suite<H: Hypervisor>(hv: &H) {
     assert_register_round_trip(hv);
     assert_serial_com1_pio_and_hlt(hv);
     assert_mmio_and_pio_in_exits(hv);
+    assert_long_mode_com1_pio_and_hlt(hv);
 }
 
 /// Verifies guest physical memory mapping, overlap/slot validation, unmapping, and remapping.
@@ -242,4 +243,159 @@ pub fn assert_mmio_and_pio_in_exits<H: Hypervisor>(hv: &H) {
     );
 
     assert_eq!(vcpu.run().expect("step 5: hlt"), VmExit::Hlt);
+}
+
+/// Boots a 64-bit long-mode guest (identity-mapped 2 MiB pages for 1 GiB, GDT, `COM1` `"OK64\n"` + `HLT`).
+pub fn assert_long_mode_com1_pio_and_hlt<H: Hypervisor>(hv: &H) -> Vec<u8> {
+    const PML4_ADDR: u64 = 0x1000;
+    const PDPT_ADDR: u64 = 0x2000;
+    const PD_ADDR: u64 = 0x3000;
+    const GDT_ADDR: u64 = 0x4000;
+    const STUB_ADDR: u64 = 0x4100;
+    const STACK_TOP: u64 = 0x6000;
+
+    const PTE_PRESENT_RW: u64 = 0x03;
+    const PDE_PRESENT_RW_2M: u64 = 0x83;
+    const CR0_PE: u64 = 1 << 0;
+    const CR0_PG: u64 = 1 << 31;
+    const CR4_PAE: u64 = 1 << 5;
+    const EFER_LME: u64 = 1 << 8;
+    const EFER_LMA: u64 = 1 << 10;
+
+    let mut vm = hv.create_vm().expect("create_vm should succeed");
+    let mem = HostMemory::new_zeroed(6 * 4096).expect("allocate 24 KiB guest RAM");
+
+    // PML4[0] -> PDPT, PDPT[0] -> PD, PD[0..512] -> 512 x 2 MiB identity pages (1 GiB).
+    mem.write_at(PML4_ADDR as usize, &(PDPT_ADDR | PTE_PRESENT_RW).to_le_bytes())
+        .expect("write PML4[0]");
+    mem.write_at(PDPT_ADDR as usize, &(PD_ADDR | PTE_PRESENT_RW).to_le_bytes())
+        .expect("write PDPT[0]");
+    for i in 0..512_u64 {
+        let pde = (i << 21) | PDE_PRESENT_RW_2M;
+        mem.write_at(PD_ADDR as usize + (i as usize) * 8, &pde.to_le_bytes())
+            .expect("write PD entry");
+    }
+
+    // GDT: 0x00 null, 0x08 64-bit code (L=1, DB=0, G=1, P=1, type=0xB), 0x10 data (type=0x3).
+    let gdt_entries: [u64; 3] = [
+        0x0000_0000_0000_0000,
+        0x00AF_9B00_0000_FFFF,
+        0x00CF_9300_0000_FFFF,
+    ];
+    for (idx, entry) in gdt_entries.iter().enumerate() {
+        mem.write_at(GDT_ADDR as usize + idx * 8, &entry.to_le_bytes())
+            .expect("write GDT entry");
+    }
+
+    #[rustfmt::skip]
+    let stub: &[u8] = &[
+        0xBA, 0xF8, 0x03, 0x00, 0x00, // mov edx, 0x03F8 (COM1)
+        0xB0, b'O',                   // mov al, 'O'
+        0xEE,                         // out dx, al
+        0xB0, b'K',                   // mov al, 'K'
+        0xEE,                         // out dx, al
+        0xB0, b'6',                   // mov al, '6'
+        0xEE,                         // out dx, al
+        0xB0, b'4',                   // mov al, '4'
+        0xEE,                         // out dx, al
+        0xB0, b'\n',                  // mov al, '\n'
+        0xEE,                         // out dx, al
+        0xF4,                         // hlt
+    ];
+    mem.write_at(STUB_ADDR as usize, stub)
+        .expect("write 64-bit code stub");
+
+    vm.map_memory(0, 0x0000, mem, MemoryPermissions::READ_WRITE_EXEC)
+        .expect("map long-mode guest RAM");
+
+    let mut vcpu = vm.create_vcpu(0).expect("create vcpu 0");
+    let mut sregs = vcpu.get_sregs().expect("get initial sregs");
+
+    sregs.cr3 = PML4_ADDR;
+    sregs.cr4 |= CR4_PAE;
+    sregs.efer |= EFER_LME | EFER_LMA;
+    sregs.cr0 |= CR0_PE | CR0_PG;
+    sregs.gdt = DescriptorTable {
+        base: GDT_ADDR,
+        limit: 23,
+    };
+
+    sregs.cs.base = 0;
+    sregs.cs.limit = 0xFFFF_FFFF;
+    sregs.cs.selector = 0x08;
+    sregs.cs.type_ = 0x0B;
+    sregs.cs.present = true;
+    sregs.cs.dpl = 0;
+    sregs.cs.db = false;
+    sregs.cs.s = true;
+    sregs.cs.l = true;
+    sregs.cs.g = true;
+    sregs.cs.avl = false;
+
+    for data_seg in [
+        &mut sregs.ds,
+        &mut sregs.es,
+        &mut sregs.fs,
+        &mut sregs.gs,
+        &mut sregs.ss,
+    ] {
+        data_seg.base = 0;
+        data_seg.limit = 0xFFFF_FFFF;
+        data_seg.selector = 0x10;
+        data_seg.type_ = 0x03;
+        data_seg.present = true;
+        data_seg.dpl = 0;
+        data_seg.db = true;
+        data_seg.s = true;
+        data_seg.l = false;
+        data_seg.g = true;
+        data_seg.avl = false;
+    }
+
+    sregs.tr.base = 0;
+    sregs.tr.limit = 0xFFFF;
+    sregs.tr.selector = 0;
+    sregs.tr.type_ = 0x0B;
+    sregs.tr.present = true;
+    sregs.tr.dpl = 0;
+    sregs.tr.db = false;
+    sregs.tr.s = false;
+    sregs.tr.l = false;
+    sregs.tr.g = false;
+    sregs.tr.avl = false;
+
+    vcpu.set_sregs(&sregs).expect("set 64-bit long-mode sregs");
+
+    let init_regs = StandardRegs {
+        rip: STUB_ADDR,
+        rsp: STACK_TOP,
+        rflags: 0x0002,
+        ..StandardRegs::default()
+    };
+    vcpu.set_regs(&init_regs)
+        .expect("set 64-bit long-mode regs");
+
+    let mut serial_out = Vec::new();
+    let mut halted = false;
+    for _ in 0..32 {
+        match vcpu.run().expect("run 64-bit long-mode vcpu") {
+            VmExit::Pio {
+                direction: IoDirection::Out,
+                port: COM1_DATA,
+                size: 1,
+                value,
+            } => {
+                serial_out.push((value & 0xFF) as u8);
+            }
+            VmExit::Hlt => {
+                halted = true;
+                break;
+            }
+            other => panic!("unexpected VM exit during 64-bit long-mode test: {other:?}"),
+        }
+    }
+
+    assert!(halted, "64-bit guest must stop on VmExit::Hlt");
+    assert_eq!(serial_out, b"OK64\n");
+    serial_out
 }

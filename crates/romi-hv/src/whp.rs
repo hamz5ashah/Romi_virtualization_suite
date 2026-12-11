@@ -315,7 +315,16 @@ const GP_REG_NAMES: [Hypervisor::WHV_REGISTER_NAME; GP_REG_COUNT] = [
     Hypervisor::WHvX64RegisterRflags,
 ];
 
+// Architectural order so CR3/CR4.PAE/EFER/CR0 and GDTR/IDTR precede CS..LDTR.
 const SREG_NAMES: [Hypervisor::WHV_REGISTER_NAME; SREG_COUNT] = [
+    Hypervisor::WHvX64RegisterGdtr,
+    Hypervisor::WHvX64RegisterIdtr,
+    Hypervisor::WHvX64RegisterCr2,
+    Hypervisor::WHvX64RegisterCr3,
+    Hypervisor::WHvX64RegisterCr4,
+    Hypervisor::WHvX64RegisterCr8,
+    Hypervisor::WHvX64RegisterEfer,
+    Hypervisor::WHvX64RegisterCr0,
     Hypervisor::WHvX64RegisterCs,
     Hypervisor::WHvX64RegisterDs,
     Hypervisor::WHvX64RegisterEs,
@@ -324,14 +333,6 @@ const SREG_NAMES: [Hypervisor::WHV_REGISTER_NAME; SREG_COUNT] = [
     Hypervisor::WHvX64RegisterSs,
     Hypervisor::WHvX64RegisterTr,
     Hypervisor::WHvX64RegisterLdtr,
-    Hypervisor::WHvX64RegisterGdtr,
-    Hypervisor::WHvX64RegisterIdtr,
-    Hypervisor::WHvX64RegisterCr0,
-    Hypervisor::WHvX64RegisterCr2,
-    Hypervisor::WHvX64RegisterCr3,
-    Hypervisor::WHvX64RegisterCr4,
-    Hypervisor::WHvX64RegisterCr8,
-    Hypervisor::WHvX64RegisterEfer,
 ];
 
 fn pack_segment_attributes(seg: &SegmentReg) -> u16 {
@@ -929,32 +930,40 @@ impl Vcpu for WhpVcpu {
             ));
         }
 
-        // SAFETY: Indices `0..8` hold `Segment`, `8..10` hold `Table`, and `10..16` hold `Reg64`
+        // SAFETY: Indices `0..2` hold `Table`, `2..8` hold `Reg64`, and `8..16` hold `Segment`
         // matching `SREG_NAMES`.
         unsafe {
             Ok(SpecialRegs {
-                cs: segment_from_whp(values[0].Segment),
-                ds: segment_from_whp(values[1].Segment),
-                es: segment_from_whp(values[2].Segment),
-                fs: segment_from_whp(values[3].Segment),
-                gs: segment_from_whp(values[4].Segment),
-                ss: segment_from_whp(values[5].Segment),
-                tr: segment_from_whp(values[6].Segment),
-                ldt: segment_from_whp(values[7].Segment),
-                gdt: dtable_from_whp(values[8].Table),
-                idt: dtable_from_whp(values[9].Table),
-                cr0: values[10].Reg64,
-                cr2: values[11].Reg64,
-                cr3: values[12].Reg64,
-                cr4: values[13].Reg64,
-                cr8: values[14].Reg64,
-                efer: values[15].Reg64,
+                gdt: dtable_from_whp(values[0].Table),
+                idt: dtable_from_whp(values[1].Table),
+                cr2: values[2].Reg64,
+                cr3: values[3].Reg64,
+                cr4: values[4].Reg64,
+                cr8: values[5].Reg64,
+                efer: values[6].Reg64,
+                cr0: values[7].Reg64,
+                cs: segment_from_whp(values[8].Segment),
+                ds: segment_from_whp(values[9].Segment),
+                es: segment_from_whp(values[10].Segment),
+                fs: segment_from_whp(values[11].Segment),
+                gs: segment_from_whp(values[12].Segment),
+                ss: segment_from_whp(values[13].Segment),
+                tr: segment_from_whp(values[14].Segment),
+                ldt: segment_from_whp(values[15].Segment),
             })
         }
     }
 
     fn set_sregs(&mut self, sregs: &SpecialRegs) -> HvResult<()> {
         let values = [
+            table_value(&sregs.gdt),
+            table_value(&sregs.idt),
+            reg64_value(sregs.cr2),
+            reg64_value(sregs.cr3),
+            reg64_value(sregs.cr4),
+            reg64_value(sregs.cr8),
+            reg64_value(sregs.efer),
+            reg64_value(sregs.cr0),
             segment_value(&sregs.cs),
             segment_value(&sregs.ds),
             segment_value(&sregs.es),
@@ -963,14 +972,6 @@ impl Vcpu for WhpVcpu {
             segment_value(&sregs.ss),
             segment_value(&sregs.tr),
             segment_value(&sregs.ldt),
-            table_value(&sregs.gdt),
-            table_value(&sregs.idt),
-            reg64_value(sregs.cr0),
-            reg64_value(sregs.cr2),
-            reg64_value(sregs.cr3),
-            reg64_value(sregs.cr4),
-            reg64_value(sregs.cr8),
-            reg64_value(sregs.efer),
         ];
         let count = u32::try_from(SREG_COUNT).unwrap_or(0);
 

@@ -152,6 +152,71 @@ impl MockVcpu {
         }
     }
 
+    fn read_gpa_u64(&self, addr: u64) -> HvResult<Option<u64>> {
+        let mut bytes = [0_u8; 8];
+        for (i, slot) in bytes.iter_mut().enumerate() {
+            let Some(b) = self.fetch_u8(addr.saturating_add(i as u64))? else {
+                return Ok(None);
+            };
+            *slot = b;
+        }
+        Ok(Some(u64::from_le_bytes(bytes)))
+    }
+
+    fn fetch_u32(&self, addr: u64) -> HvResult<Option<u32>> {
+        let mut bytes = [0_u8; 4];
+        for (i, slot) in bytes.iter_mut().enumerate() {
+            let Some(b) = self.fetch_u8(addr.saturating_add(i as u64))? else {
+                return Ok(None);
+            };
+            *slot = b;
+        }
+        Ok(Some(u32::from_le_bytes(bytes)))
+    }
+
+    fn is_long_mode(&self) -> bool {
+        let cr0_ok = (self.sregs.cr0 & 0x8000_0001) == 0x8000_0001;
+        let cr4_pae = (self.sregs.cr4 & (1 << 5)) != 0;
+        let efer_lm = (self.sregs.efer & ((1 << 8) | (1 << 10))) == ((1 << 8) | (1 << 10));
+        cr0_ok && cr4_pae && efer_lm && self.sregs.cs.l && !self.sregs.cs.db
+    }
+
+    fn translate_long_mode_2m(&self, vaddr: u64) -> HvResult<Option<u64>> {
+        if self.sregs.gdt.limit < 23 || self.regs.rsp == 0 {
+            return Ok(None);
+        }
+        let pml4_idx = (vaddr >> 39) & 0x1FF;
+        let pdpt_idx = (vaddr >> 30) & 0x1FF;
+        let pd_idx = (vaddr >> 21) & 0x1FF;
+
+        let pml4_base = self.sregs.cr3 & !0xFFF;
+        let Some(pml4e) = self.read_gpa_u64(pml4_base.saturating_add(pml4_idx * 8))? else {
+            return Ok(None);
+        };
+        if (pml4e & 1) == 0 {
+            return Ok(None);
+        }
+
+        let pdpt_base = pml4e & 0x000F_FFFF_FFFF_F000;
+        let Some(pdpte) = self.read_gpa_u64(pdpt_base.saturating_add(pdpt_idx * 8))? else {
+            return Ok(None);
+        };
+        if (pdpte & 1) == 0 {
+            return Ok(None);
+        }
+
+        let pd_base = pdpte & 0x000F_FFFF_FFFF_F000;
+        let Some(pde) = self.read_gpa_u64(pd_base.saturating_add(pd_idx * 8))? else {
+            return Ok(None);
+        };
+        if (pde & 0x81) != 0x81 {
+            return Ok(None);
+        }
+
+        let page_base = pde & 0x000F_FFFF_FFE0_0000;
+        Ok(Some(page_base | (vaddr & 0x1F_FFFF)))
+    }
+
     fn is_gpa_mapped(&self, addr: u64) -> bool {
         let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         for mapped in guard.slots.values() {
@@ -174,8 +239,16 @@ impl Vcpu for MockVcpu {
     fn run(&mut self) -> HvResult<VmExit> {
         const MAX_INTERNAL_STEPS: usize = 256;
 
+        let long_mode = self.is_long_mode();
         for _ in 0..MAX_INTERNAL_STEPS {
-            let linear_rip = self.sregs.cs.base.wrapping_add(self.regs.rip);
+            let linear_rip = if long_mode {
+                let Some(phys) = self.translate_long_mode_2m(self.regs.rip)? else {
+                    return Ok(VmExit::Shutdown);
+                };
+                phys
+            } else {
+                self.sregs.cs.base.wrapping_add(self.regs.rip)
+            };
             let Some(op) = self.fetch_u8(linear_rip)? else {
                 return Ok(VmExit::Shutdown);
             };
@@ -197,13 +270,21 @@ impl Vcpu for MockVcpu {
                     self.regs.rbx = (self.regs.rbx & !0xFFFF) | u64::from(imm);
                     self.regs.rip = self.regs.rip.wrapping_add(3);
                 }
-                // MOV DX, imm16
+                // MOV EDX, imm32 (64-bit) / MOV DX, imm16 (16-bit)
                 0xBA => {
-                    let Some(imm) = self.fetch_u16(linear_rip.wrapping_add(1))? else {
-                        return Ok(VmExit::Shutdown);
-                    };
-                    self.regs.rdx = (self.regs.rdx & !0xFFFF) | u64::from(imm);
-                    self.regs.rip = self.regs.rip.wrapping_add(3);
+                    if long_mode {
+                        let Some(imm) = self.fetch_u32(linear_rip.wrapping_add(1))? else {
+                            return Ok(VmExit::Shutdown);
+                        };
+                        self.regs.rdx = u64::from(imm);
+                        self.regs.rip = self.regs.rip.wrapping_add(5);
+                    } else {
+                        let Some(imm) = self.fetch_u16(linear_rip.wrapping_add(1))? else {
+                            return Ok(VmExit::Shutdown);
+                        };
+                        self.regs.rdx = (self.regs.rdx & !0xFFFF) | u64::from(imm);
+                        self.regs.rip = self.regs.rip.wrapping_add(3);
+                    }
                 }
                 // IN AL, DX
                 0xEC => {

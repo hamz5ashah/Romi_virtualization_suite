@@ -33,6 +33,14 @@
 
 ---
 
+## M1 Deliverable Status (`M1-01` Active; `M1-02+` Awaiting `ADR-0009` Approval)
+
+| ID | Area | Deliverable | Status | Verified Files / Evidence |
+| :--- | :--- | :--- | :--- | :--- |
+| `M1-01` | 64-bit Long Mode | Shared 64-bit long-mode guest in `conformance.rs` (`PML4 -> PDPT -> PD` 2 MiB identity map for 1 GiB, GDT, `"OK64\n"` to COM1 + `HLT`) on both KVM & WHP via `tests/long_mode_guest.rs`, plus `ADR-0009` (interrupts/timers architecture, doc only) | **In progress** | Implemented in `crates/romi-hv/src/conformance.rs`, `crates/romi-hv/tests/long_mode_guest.rs`, and `docs/adr/ADR-0009-interrupts-and-timers-strategy.md` (**Proposed**, no interrupt code until approved). Remains **In progress** until a linked CI run shows `GUEST OUTPUT: "OK64\n"` and `1 passed` on both `ubuntu-24.04` and `windows-2025`. |
+
+---
+
 ## CI Runs Ledger
 
 - `M0-07` & `M0-08` (`.github/workflows/ci.yml` on `ubuntu-24.04` & `windows-2025`): **Green — CI run `48685424834`** (`https://github.com/hamz5ashah/Romi_virtualization_suite/actions/runs/48685424834`, all 4 jobs green; prior run #5, commit `25b3d49`). SBOM artifact `romi-cyclonedx-sbom`, `sha256:d3d2e0be776bc073b3558d37fb48cfd5bfc3f1e3bb85879e79cec6c875eed97c`.
