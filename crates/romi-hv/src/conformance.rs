@@ -312,6 +312,7 @@ pub fn assert_long_mode_com1_pio_and_hlt<H: Hypervisor>(hv: &H) -> Vec<u8> {
     let mut vcpu = vm.create_vcpu(0).expect("create vcpu 0");
     let init_sregs = vcpu.get_sregs().expect("get initial sregs");
     let sregs = configure_long_mode_sregs(init_sregs, PML4_ADDR, GDT_ADDR);
+    assert_eq!(check_sregs_kernel_rules(&sregs), Ok(()));
 
     vcpu.set_sregs(&sregs).expect("set 64-bit long-mode sregs");
 
