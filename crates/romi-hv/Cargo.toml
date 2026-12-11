@@ -7,7 +7,7 @@ authors.workspace = true
 description = "Unified hypervisor abstraction trait over Linux KVM and Windows WHP for Romi"
 
 [dependencies]
-romi-devices = { path = "../romi-devices" }
+romi-devices = { path = "../romi-devices", version = "0.1.0" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.59", features = [
