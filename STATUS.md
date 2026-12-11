@@ -1,6 +1,7 @@
 # Romi — Honest Project Status Ledger
 
 **Owner:** Syed Hamza Ali Shah  
+**License:** Proprietary — all rights reserved (see `LICENSE`); not open source.  
 **Active Milestone:** `M0` — Foundation, ADRs, Threat Model, Design System, Wireframes, and Hypervisor Harness  
 **Build & Test Environment:** Node/Design Studio runs locally; Rust/KVM/WHP builds and tests run via GitHub Actions (`ubuntu-24.04` and `windows-2025`).
 

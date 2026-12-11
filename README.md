@@ -1,9 +1,11 @@
+Proprietary software. Source is publicly viewable for now; all rights reserved. Not open source.
+
 # Romi
 
 Desktop virtualization suite for Linux (KVM) and Windows (Windows Hypervisor Platform).
 
 - **Owner & Maintainer:** Syed Hamza Ali Shah (`syedhamzaalishah31324@gmail.com`, `@hamz5ashah`)
-- **License:** Apache-2.0 (see `LICENSE`)
+- **License:** Proprietary — all rights reserved (see `LICENSE`). Not open source.
 
 Copyright (c) 2026 Syed Hamza Ali Shah
 

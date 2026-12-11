@@ -32,7 +32,7 @@ You are the lead systems engineer and design lead for Romi🫀, a professional d
 
 4. About the Developer (exact content)
 
-The About window is about the developer, not the software. Do not describe the product, its features, or its version there. Version and open-source notices live in Help ▸ Version and Licenses.
+The About window is about the developer, not the software. Do not describe the product, its features, or its version there. Version and third-party license notices live in Help ▸ Version and Licenses.
 
 From top to bottom:
 
@@ -83,7 +83,7 @@ Written in-house: the VMM, device models, disk format and storage engine, virtua
 
 Pre-approved exceptions, each recorded with version and license in docs/third-party.md: Qt 6 (LGPL modules only, dynamically linked); UEFI firmware built from source from the open EDK II project; a TPM 2.0 reference implementation for the vTPM; vetted cryptography and compression libraries (AES-XTS, Argon2id, BLAKE3, zstd); the Rust standard library plus a short audited crate list; and OS or kernel APIs (KVM, WHP, io_uring, IOCP, WASAPI, PipeWire, and similar).
 
-Anything else needs an ADR with a license and security review, and GPL or AGPL code needs the owner’s explicit approval. Automate license, vulnerability, and SBOM checks in CI. The product’s own license and pricing are the owner’s decision: do not choose one, and keep per-file license headers configurable until then.
+Anything else needs an ADR with a license and security review, and GPL or AGPL code needs the owner’s explicit approval. Automate license, vulnerability, and SBOM checks in CI. Romi itself is proprietary software (all rights reserved; see LICENSE; not open source); pricing remains the owner’s decision.
 
 7. Feature requirements
 

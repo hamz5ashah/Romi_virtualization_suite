@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -761,4 +762,213 @@ test('zero hardcoded hex colors remain in design-studio components and views', (
       );
     }
   }
+});
+
+const EXPECTED_PROPRIETARY_LICENSE = [
+  'Copyright (c) 2026 Syed Hamza Ali Shah. All rights reserved.',
+  "This source code is proprietary and confidential. This repository is publicly viewable only for building and testing the software. No license or permission is granted to use, copy, modify, merge, publish, distribute, sublicense, sell, or create derivative works from this software or any part of it without the prior written permission of the owner. This does not limit what GitHub's Terms of Service allow on the GitHub platform (viewing and forking within GitHub). This software is not open source.",
+].join('\n');
+
+const README_PROPRIETARY_FIRST_LINE =
+  'Proprietary software. Source is publicly viewable for now; all rights reserved. Not open source.';
+
+function listTrackedOrRepoFiles(root: string): string[] {
+  if (fs.existsSync(path.join(root, '.git'))) {
+    const raw = execFileSync('git', ['ls-files', '-z'], { cwd: root });
+    return raw
+      .toString('utf8')
+      .split('\0')
+      .filter((rel) => rel.length > 0 && fs.existsSync(path.join(root, rel)));
+  }
+
+  const skippedDirs = new Set(['node_modules', '.git', 'dist', 'target', '.playwright-cli']);
+  const results: string[] = [];
+  function walk(relDir: string): void {
+    const absDir = relDir ? path.join(root, relDir) : root;
+    for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (!skippedDirs.has(entry.name)) {
+          walk(relDir ? `${relDir}/${entry.name}` : entry.name);
+        }
+      } else if (entry.isFile()) {
+        results.push(relDir ? `${relDir}/${entry.name}` : entry.name);
+      }
+    }
+  }
+  walk('');
+  return results.sort();
+}
+
+function assertNoRomiApacheClaim(relPath: string, content: string): void {
+  const normalizedRel = relPath.replace(/\\/g, '/');
+  if (
+    normalizedRel === 'package-lock.json' ||
+    normalizedRel === 'Cargo.lock' ||
+    normalizedRel === 'bun.lock' ||
+    /\.(png|ico|icns|woff2?|ttf|exe|dll|so|dylib)$/i.test(normalizedRel)
+  ) {
+    return;
+  }
+
+  const apacheTag = 'Apache' + '-2.0';
+  const apacheSpace = 'Apache' + ' 2.0';
+  const apacheLicenseTitle = 'Apache' + ' License';
+  const lines = content.split(/\r?\n/);
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const lower = line.toLowerCase();
+    const mentionsApache =
+      lower.includes(apacheTag.toLowerCase()) ||
+      lower.includes(apacheSpace.toLowerCase()) ||
+      lower.includes(apacheLicenseTitle.toLowerCase());
+    if (!mentionsApache) continue;
+
+    // Only explicit third-party license lists/tables/ADRs may mention that third-party SPDX identifier.
+    if (
+      normalizedRel === 'tools/deny.toml' &&
+      /^\s*"Apache-2\.0(?: WITH LLVM-exception)?",\s*$/.test(line)
+    ) {
+      continue;
+    }
+    if (
+      normalizedRel === 'docs/third-party.md' &&
+      line.trim().startsWith('|') &&
+      (line.includes('Audited Cryptography') ||
+        line.includes('Rust `std` + audited crate allow-list') ||
+        line.includes('`libc`') ||
+        line.includes('`windows-sys`'))
+    ) {
+      continue;
+    }
+    if (
+      normalizedRel === 'docs/adr/ADR-0008-kvm-whp-ffi-strategy.md' &&
+      (line.includes('`libc`') ||
+        line.includes('`rust-vmm') ||
+        line.includes('`windows-sys`') ||
+        line.includes('Official Microsoft-generated pure FFI bindings'))
+    ) {
+      continue;
+    }
+
+    assert.fail(
+      `Unexpected ${apacheTag} reference for Romi code in ${normalizedRel}:${i + 1}: ${line.trim()}`
+    );
+  }
+}
+
+function assertNoSensitiveFilenameOrSecret(relPath: string, content: string): void {
+  const normalizedRel = relPath.replace(/\\/g, '/');
+  const base = path.posix.basename(normalizedRel);
+  if (base.startsWith('.env') || base.endsWith('.pem') || base.endsWith('.key')) {
+    assert.fail(`Forbidden sensitive file in repository: ${normalizedRel}`);
+  }
+
+  const forbiddenTokens = ['BEGIN ' + 'PRIVATE KEY', 'ghp' + '_', 'github_' + 'pat_'];
+  for (const token of forbiddenTokens) {
+    if (content.includes(token)) {
+      assert.fail(`Forbidden secret marker "${token}" found in ${normalizedRel}`);
+    }
+  }
+}
+
+test('Romi is proprietary: exact LICENSE, README notice, Cargo license-file/publish=false, cargo-deny private ignore, and third-party/ADR-0010 policies', () => {
+  const licenseNormalized = fs.readFileSync(path.join(repoRoot, 'LICENSE'), 'utf8').replace(/\r\n/g, '\n');
+  assert.equal(
+    licenseNormalized.trimEnd(),
+    EXPECTED_PROPRIETARY_LICENSE,
+    'LICENSE must match the exact proprietary license text'
+  );
+
+  const readmeLines = fs.readFileSync(path.join(repoRoot, 'README.md'), 'utf8').split(/\r?\n/);
+  assert.equal(
+    readmeLines[0],
+    README_PROPRIETARY_FIRST_LINE,
+    'README.md first line must carry the exact proprietary software notice'
+  );
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
+    private?: boolean;
+    license?: string;
+  };
+  assert.equal(pkg.private, true, 'package.json must stay private: true');
+  assert.equal(pkg.license, 'UNLICENSED', 'package.json must use license: "UNLICENSED"');
+
+  const rootCargo = fs.readFileSync(path.join(repoRoot, 'Cargo.toml'), 'utf8');
+  assert.match(rootCargo, /^\s*license-file\s*=\s*"LICENSE"\s*$/m, 'Root Cargo.toml must set license-file = "LICENSE"');
+  assert.equal(/^\s*license\s*=/m.test(rootCargo), false, 'Root Cargo.toml must not set an SPDX license field');
+  assert.ok(rootCargo.includes('authors = ["Syed Hamza Ali Shah <syedhamzaalishah31324@gmail.com>"]'));
+
+  const crateDirs = fs
+    .readdirSync(path.join(repoRoot, 'crates'), { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => `crates/${d.name}`);
+  assert.ok(crateDirs.length >= 2, 'Expected workspace crates under crates/');
+
+  for (const crateRel of crateDirs) {
+    assert.ok(rootCargo.includes(`"${crateRel}"`), `Workspace members must include ${crateRel}`);
+    const crateCargo = fs.readFileSync(path.join(repoRoot, crateRel, 'Cargo.toml'), 'utf8');
+    const pkgSection = (crateCargo.split('[dependencies]')[0] ?? crateCargo);
+    assert.match(
+      pkgSection,
+      /^\s*publish\s*=\s*false\s*$/m,
+      `${crateRel}/Cargo.toml must set publish = false`
+    );
+  }
+
+  const denyToml = fs.readFileSync(path.join(repoRoot, 'tools/deny.toml'), 'utf8');
+  assert.match(
+    denyToml,
+    /\[licenses\.private\]\s+ignore\s*=\s*true/,
+    'tools/deny.toml must skip unpublished workspace crates via [licenses.private] ignore = true'
+  );
+  const denyAllowMatch = denyToml.match(/allow\s*=\s*\[([\s\S]*?)\]/);
+  assert.ok(denyAllowMatch, 'tools/deny.toml must keep its third-party allow list');
+  assert.equal(/\b(GPL|AGPL)\b/i.test(denyAllowMatch[1]), false, 'tools/deny.toml must not allow GPL/AGPL');
+
+  const thirdPartyMd = fs.readFileSync(path.join(repoRoot, 'docs/third-party.md'), 'utf8');
+  for (const requiredComponent of [
+    'Qt 6',
+    'EDK II',
+    'TPM 2.0',
+    '`libc`',
+    '`windows-sys`',
+    'Ships in Romi products',
+    'CI-only',
+    'never distributed with Romi',
+  ]) {
+    assert.ok(thirdPartyMd.includes(requiredComponent), `docs/third-party.md must document ${requiredComponent}`);
+  }
+
+  const adr10 = fs.readFileSync(path.join(repoRoot, 'docs/adr/ADR-0010-ci-guest-linux-kernel-and-initramfs.md'), 'utf8');
+  assert.ok(adr10.includes('Romi is proprietary'), 'ADR-0010 must state that Romi is proprietary');
+  assert.ok(
+    adr10.includes('never distributed with Romi') && adr10.includes('GPL-2.0') && adr10.includes('separate review'),
+    'ADR-0010 must state kernel/initramfs are CI-only and GPL-2.0 applies if ever shipped'
+  );
+});
+
+test('repository has zero disallowed SPDX license claims on Romi code and zero leaked .env*/pem/key/secret markers', () => {
+  const files = listTrackedOrRepoFiles(repoRoot);
+  assert.ok(files.length > 20, 'Expected tracked/repo files scan to inspect the repository');
+
+  for (const rel of files) {
+    const abs = path.join(repoRoot, rel);
+    const buf = fs.readFileSync(abs);
+    if (buf.includes(0)) continue;
+    const text = buf.toString('utf8');
+    assertNoRomiApacheClaim(rel, text);
+    assertNoSensitiveFilenameOrSecret(rel, text);
+  }
+
+  // Negative checks proving the scanners catch regressions.
+  assert.throws(() => assertNoRomiApacheClaim('README.md', '- **License:** ' + 'Apache' + '-2.0'));
+  assert.throws(() => assertNoRomiApacheClaim('Cargo.toml', 'license = "' + 'Apache' + '-2.0"'));
+  assert.throws(() => assertNoSensitiveFilenameOrSecret('.env', 'FOO=bar'));
+  assert.throws(() => assertNoSensitiveFilenameOrSecret('.env.local', 'FOO=bar'));
+  assert.throws(() => assertNoSensitiveFilenameOrSecret('certs/dev.pem', 'data'));
+  assert.throws(() => assertNoSensitiveFilenameOrSecret('certs/server.key', 'data'));
+  assert.throws(() => assertNoSensitiveFilenameOrSecret('src/leak.txt', '-----' + 'BEGIN ' + 'PRIVATE KEY-----'));
+  assert.throws(() => assertNoSensitiveFilenameOrSecret('src/leak.txt', 'token=' + 'ghp' + '_example123'));
+  assert.throws(() => assertNoSensitiveFilenameOrSecret('src/leak.txt', 'token=' + 'github_' + 'pat_example123'));
 });

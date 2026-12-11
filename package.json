@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "author": "Syed Hamza Ali Shah <syedhamzaalishah31324@gmail.com>",
-  "license": "Apache-2.0",
+  "license": "UNLICENSED",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=localhost",

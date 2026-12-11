@@ -1,5 +1,7 @@
 # Romi — Milestone Feature Matrix (M0–M10)
 
+**License:** Proprietary — all rights reserved (see `LICENSE`); not open source.
+
 Every status in this matrix follows Charter Rule 2:
 - Documentation deliverables are marked **Written** (never "tested").
 - Tested code and generated assets are marked **Done (tested)**.
