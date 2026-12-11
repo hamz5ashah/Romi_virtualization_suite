@@ -266,10 +266,16 @@ pub fn assert_long_mode_com1_pio_and_hlt<H: Hypervisor>(hv: &H) -> Vec<u8> {
     let mem = HostMemory::new_zeroed(6 * 4096).expect("allocate 24 KiB guest RAM");
 
     // PML4[0] -> PDPT, PDPT[0] -> PD, PD[0..512] -> 512 x 2 MiB identity pages (1 GiB).
-    mem.write_at(PML4_ADDR as usize, &(PDPT_ADDR | PTE_PRESENT_RW).to_le_bytes())
-        .expect("write PML4[0]");
-    mem.write_at(PDPT_ADDR as usize, &(PD_ADDR | PTE_PRESENT_RW).to_le_bytes())
-        .expect("write PDPT[0]");
+    mem.write_at(
+        PML4_ADDR as usize,
+        &(PDPT_ADDR | PTE_PRESENT_RW).to_le_bytes(),
+    )
+    .expect("write PML4[0]");
+    mem.write_at(
+        PDPT_ADDR as usize,
+        &(PD_ADDR | PTE_PRESENT_RW).to_le_bytes(),
+    )
+    .expect("write PDPT[0]");
     for i in 0..512_u64 {
         let pde = (i << 21) | PDE_PRESENT_RW_2M;
         mem.write_at(PD_ADDR as usize + (i as usize) * 8, &pde.to_le_bytes())
