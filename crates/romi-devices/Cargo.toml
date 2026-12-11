@@ -2,7 +2,7 @@
 name = "romi-devices"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish = false
 authors.workspace = true
 description = "Platform-neutral virtual device models and shared I/O buses for Romi"

@@ -911,6 +911,16 @@ test('Romi is proprietary: exact LICENSE, README notice, Cargo license-file/publ
     const pkgSection = (crateCargo.split('[dependencies]')[0] ?? crateCargo);
     assert.match(
       pkgSection,
+      /^\s*license-file\.workspace\s*=\s*true\s*$/m,
+      `${crateRel}/Cargo.toml must set license-file.workspace = true`
+    );
+    assert.equal(
+      /^\s*license(\.workspace)?\s*=/m.test(pkgSection),
+      false,
+      `${crateRel}/Cargo.toml must not define license or license.workspace`
+    );
+    assert.match(
+      pkgSection,
       /^\s*publish\s*=\s*false\s*$/m,
       `${crateRel}/Cargo.toml must set publish = false`
     );

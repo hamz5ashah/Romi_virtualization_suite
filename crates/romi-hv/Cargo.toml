@@ -2,7 +2,7 @@
 name = "romi-hv"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish = false
 authors.workspace = true
 description = "Unified hypervisor abstraction trait over Linux KVM and Windows WHP for Romi"
