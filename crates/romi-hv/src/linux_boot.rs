@@ -27,7 +27,6 @@ pub const MP_CONFIG_ADDR: u64 = 0x000F_0010;
 pub const BOOT_CS_SELECTOR: u16 = 0x10;
 pub const BOOT_DS_SELECTOR: u16 = 0x18;
 
-const DEFAULT_KERNEL_LOAD_ADDR: u64 = 0x0100_0000;
 const MIN_GUEST_RAM_SIZE: usize = 128 * 1024 * 1024;
 const MAX_IDENTITY_RAM_SIZE: usize = 0x4000_0000;
 const EXTRA_RAM_HEADROOM: usize = 16 * 1024 * 1024;
@@ -39,6 +38,7 @@ const HDR_MAGIC_OFF: usize = 0x202;
 const HDR_VERSION_OFF: usize = 0x206;
 const HDR_TYPE_OF_LOADER_OFF: usize = 0x210;
 const HDR_LOADFLAGS_OFF: usize = 0x211;
+const HDR_CODE32_START_OFF: usize = 0x214;
 const HDR_RAMDISK_IMAGE_OFF: usize = 0x218;
 const HDR_RAMDISK_SIZE_OFF: usize = 0x21C;
 const HDR_HEAP_END_PTR_OFF: usize = 0x224;
@@ -84,11 +84,32 @@ pub struct BzImageInfo {
     pub initrd_addr_max: u32,
     pub kernel_alignment: u32,
     pub relocatable: bool,
+    pub relocatable_kernel: u8,
     pub xloadflags: u16,
     pub cmdline_size: u32,
     pub pref_address: u64,
     pub init_size: u32,
     pub setup_header_end: usize,
+}
+
+impl BzImageInfo {
+    /// Returns a one-line summary of the parsed `bzImage` header fields for diagnostics.
+    pub fn header_summary(&self) -> String {
+        format!(
+            "header[protocol_version=0x{:04x}, loadflags=0x{:02x}, xloadflags=0x{:04x}, \
+             relocatable_kernel={}, pref_address=0x{:016x}, init_size=0x{:08x}, \
+             kernel_alignment=0x{:08x}, setup_sects={}, payload_size={}]",
+            self.protocol_version,
+            self.loadflags,
+            self.xloadflags,
+            self.relocatable_kernel,
+            self.pref_address,
+            self.init_size,
+            self.kernel_alignment,
+            self.setup_sects,
+            self.payload_len,
+        )
+    }
 }
 
 /// Complete prepared guest physical memory and initial vCPU register state to boot Linux x86-64.
@@ -105,27 +126,67 @@ pub struct PreparedLinuxBoot {
     pub info: BzImageInfo,
 }
 
+fn read_u16_le_or_zero(bytes: &[u8], off: usize) -> u16 {
+    bytes
+        .get(off..off + 2)
+        .map_or(0, |s| u16::from_le_bytes([s[0], s[1]]))
+}
+
+fn read_u32_le_or_zero(bytes: &[u8], off: usize) -> u32 {
+    bytes
+        .get(off..off + 4)
+        .map_or(0, |s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+fn read_u64_le_or_zero(bytes: &[u8], off: usize) -> u64 {
+    bytes.get(off..off + 8).map_or(0, |s| {
+        u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]])
+    })
+}
+
+fn format_header_summary_raw(bytes: &[u8]) -> String {
+    let raw_sects = bytes.get(HDR_SETUP_SECTS_OFF).copied().unwrap_or(0);
+    let setup_sects = if raw_sects == 0 { 4 } else { raw_sects };
+    let payload_offset = (usize::from(setup_sects) + 1) * 512;
+    let payload_len = bytes.len().saturating_sub(payload_offset);
+    let protocol_version = read_u16_le_or_zero(bytes, HDR_VERSION_OFF);
+    let loadflags = bytes.get(HDR_LOADFLAGS_OFF).copied().unwrap_or(0);
+    let xloadflags = read_u16_le_or_zero(bytes, HDR_XLOADFLAGS_OFF);
+    let relocatable_kernel = bytes.get(HDR_RELOCATABLE_OFF).copied().unwrap_or(0);
+    let pref_address = read_u64_le_or_zero(bytes, HDR_PREF_ADDRESS_OFF);
+    let init_size = read_u32_le_or_zero(bytes, HDR_INIT_SIZE_OFF);
+    let kernel_alignment = read_u32_le_or_zero(bytes, HDR_KERNEL_ALIGNMENT_OFF);
+    format!(
+        "header[protocol_version=0x{protocol_version:04x}, loadflags=0x{loadflags:02x}, \
+         xloadflags=0x{xloadflags:04x}, relocatable_kernel={relocatable_kernel}, \
+         pref_address=0x{pref_address:016x}, init_size=0x{init_size:08x}, \
+         kernel_alignment=0x{kernel_alignment:08x}, setup_sects={setup_sects}, \
+         payload_size={payload_len}]"
+    )
+}
+
+fn reject_kernel(reason: &str, bytes: &[u8]) -> HvError {
+    HvError::InvalidKernelImage(format!("{reason}; {}", format_header_summary_raw(bytes)))
+}
+
 fn read_u16_le(bytes: &[u8], off: usize) -> HvResult<u16> {
-    let slice = bytes.get(off..off + 2).ok_or(HvError::BackendFailure {
-        code: -1,
-        context: "bzImage truncated reading u16 header field",
-    })?;
+    let slice = bytes
+        .get(off..off + 2)
+        .ok_or_else(|| reject_kernel("bzImage truncated reading u16 header field", bytes))?;
     Ok(u16::from_le_bytes([slice[0], slice[1]]))
 }
 
 fn read_u32_le(bytes: &[u8], off: usize) -> HvResult<u32> {
-    let slice = bytes.get(off..off + 4).ok_or(HvError::BackendFailure {
-        code: -1,
-        context: "bzImage truncated reading u32 header field",
-    })?;
+    let slice = bytes
+        .get(off..off + 4)
+        .ok_or_else(|| reject_kernel("bzImage truncated reading u32 header field", bytes))?;
     Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
 fn read_u64_le(bytes: &[u8], off: usize) -> HvResult<u64> {
-    let slice = bytes.get(off..off + 8).ok_or(HvError::BackendFailure {
-        code: -1,
-        context: "bzImage truncated reading u64 header field",
-    })?;
+    let slice = bytes
+        .get(off..off + 8)
+        .ok_or_else(|| reject_kernel("bzImage truncated reading u64 header field", bytes))?;
     Ok(u64::from_le_bytes([
         slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
     ]))
@@ -148,71 +209,68 @@ fn checksum_zero_byte(bytes: &[u8]) -> u8 {
 /// Validates and parses an x86-64 Linux `bzImage`.
 pub fn parse_bzimage(bytes: &[u8]) -> HvResult<BzImageInfo> {
     if bytes.len() < 0x268 {
-        return Err(HvError::BackendFailure {
-            code: -1,
-            context: "bzImage shorter than minimum x86 boot_params setup header",
-        });
+        return Err(reject_kernel(
+            "bzImage shorter than minimum x86 boot_params setup header",
+            bytes,
+        ));
     }
 
     let boot_flag = read_u16_le(bytes, HDR_BOOT_FLAG_OFF)?;
     if boot_flag != BOOT_FLAG_MAGIC {
-        return Err(HvError::BackendFailure {
-            code: i32::from(boot_flag),
-            context: "invalid bzImage boot_flag (expected 0xAA55)",
-        });
+        return Err(reject_kernel(
+            &format!("invalid bzImage boot_flag 0x{boot_flag:04x} (expected 0xAA55)"),
+            bytes,
+        ));
     }
 
     if bytes.get(HDR_MAGIC_OFF..HDR_MAGIC_OFF + 4) != Some(b"HdrS") {
-        return Err(HvError::BackendFailure {
-            code: -1,
-            context: "invalid bzImage header magic (expected HdrS)",
-        });
+        return Err(reject_kernel(
+            "invalid bzImage header magic (expected HdrS)",
+            bytes,
+        ));
     }
 
     let protocol_version = read_u16_le(bytes, HDR_VERSION_OFF)?;
     if protocol_version < MIN_BOOT_PROTO_VERSION {
-        return Err(HvError::BackendFailure {
-            code: i32::from(protocol_version),
-            context: "bzImage boot protocol version below 2.12",
-        });
+        return Err(reject_kernel(
+            &format!(
+                "bzImage boot protocol version 0x{protocol_version:04x} below 2.12 (0x{MIN_BOOT_PROTO_VERSION:04x})"
+            ),
+            bytes,
+        ));
     }
 
     let xloadflags = read_u16_le(bytes, HDR_XLOADFLAGS_OFF)?;
     if (xloadflags & XLF_KERNEL_64) == 0 {
-        return Err(HvError::BackendFailure {
-            code: i32::from(xloadflags),
-            context: "bzImage missing XLF_KERNEL_64 (64-bit entry required)",
-        });
+        return Err(reject_kernel(
+            "bzImage missing XLF_KERNEL_64 (64-bit entry required)",
+            bytes,
+        ));
     }
 
     let raw_sects = bytes[HDR_SETUP_SECTS_OFF];
     let setup_sects = if raw_sects == 0 { 4 } else { raw_sects };
     let payload_offset = (usize::from(setup_sects) + 1) * 512;
     if payload_offset >= bytes.len() {
-        return Err(HvError::BackendFailure {
-            code: -1,
-            context: "bzImage setup_sects exceeds total image size",
-        });
+        return Err(reject_kernel(
+            "bzImage setup_sects exceeds total image size",
+            bytes,
+        ));
     }
     let payload_len = bytes.len() - payload_offset;
 
     let loadflags = bytes[HDR_LOADFLAGS_OFF];
     let initrd_addr_max = read_u32_le(bytes, HDR_INITRD_ADDR_MAX_OFF)?;
     let kernel_alignment = read_u32_le(bytes, HDR_KERNEL_ALIGNMENT_OFF)?;
-    let relocatable = bytes[HDR_RELOCATABLE_OFF] != 0;
-    if !relocatable {
-        return Err(HvError::BackendFailure {
-            code: -1,
-            context: "bzImage must set relocatable_kernel != 0",
-        });
-    }
+    let relocatable_kernel = bytes[HDR_RELOCATABLE_OFF];
+    let relocatable = relocatable_kernel != 0;
     let cmdline_size = read_u32_le(bytes, HDR_CMDLINE_SIZE_OFF)?;
     let pref_address = read_u64_le(bytes, HDR_PREF_ADDRESS_OFF)?;
     let init_size = read_u32_le(bytes, HDR_INIT_SIZE_OFF)?;
 
     let hdr_jump = usize::from(bytes[HDR_JUMP_OFF]);
     let setup_header_end = (HDR_MAGIC_OFF + hdr_jump)
-        .clamp(0x264, 0x290)
+        .clamp(0x268, 0x290)
         .min(bytes.len());
 
     Ok(BzImageInfo {
@@ -224,6 +282,7 @@ pub fn parse_bzimage(bytes: &[u8]) -> HvResult<BzImageInfo> {
         initrd_addr_max,
         kernel_alignment,
         relocatable,
+        relocatable_kernel,
         xloadflags,
         cmdline_size,
         pref_address,
@@ -450,51 +509,86 @@ pub fn prepare_linux_boot(
 
     let mut cmdline_bytes = cmdline.as_bytes().to_vec();
     if cmdline_bytes.len() > usize::try_from(info.cmdline_size).unwrap_or(usize::MAX) {
-        return Err(HvError::BackendFailure {
-            code: -1,
-            context: "kernel command line exceeds bzImage cmdline_size limit",
-        });
+        return Err(HvError::InvalidKernelImage(format!(
+            "kernel command line ({} bytes) exceeds bzImage cmdline_size ({}); {}",
+            cmdline_bytes.len(),
+            info.cmdline_size,
+            info.header_summary(),
+        )));
     }
     cmdline_bytes.push(0);
 
-    let align = u64::from(info.kernel_alignment).max(0x0020_0000);
-    let align_pow2 = if align.is_power_of_two() {
-        align
+    let kernel_load_addr = if info.relocatable_kernel != 0 {
+        let align = u64::from(info.kernel_alignment).max(4096);
+        let align_pow2 = align.next_power_of_two();
+        let base = info.pref_address.max(HIGH_RAM_START);
+        align_up_u64(base, align_pow2)
     } else {
-        align.next_power_of_two()
-    };
-    let preferred_base = if (HIGH_RAM_START..0x1000_0000).contains(&info.pref_address) {
+        if info.pref_address < HIGH_RAM_START {
+            return Err(HvError::InvalidKernelImage(format!(
+                "non-relocatable bzImage pref_address 0x{:016x} is below 1 MiB (0x{HIGH_RAM_START:x}); {}",
+                info.pref_address,
+                info.header_summary(),
+            )));
+        }
         info.pref_address
-    } else {
-        DEFAULT_KERNEL_LOAD_ADDR
     };
-    let kernel_load_addr = align_up_u64(preferred_base, align_pow2);
 
-    // Reserve full init_size (decompression + BSS workspace) before placing initramfs.
-    let kernel_span = u64::try_from(info.payload_len)
-        .unwrap_or(u64::MAX)
-        .max(u64::from(info.init_size))
-        .max(0x0100_0000);
-    let initrd_addr = align_up_u64(kernel_load_addr.saturating_add(kernel_span), 4096);
-    let initrd_end = initrd_addr.saturating_add(u64::try_from(initrd.len()).unwrap_or(u64::MAX));
+    // Reserve full init_size (decompression + BSS workspace) and payload before placing initramfs.
+    let payload_len_u64 = u64::try_from(info.payload_len).unwrap_or(u64::MAX);
+    let kernel_span = payload_len_u64.max(u64::from(info.init_size));
+    let Some(kernel_init_end) = kernel_load_addr.checked_add(kernel_span) else {
+        return Err(HvError::InvalidKernelImage(format!(
+            "kernel image placement overflows u64 (load_addr=0x{kernel_load_addr:x}, span=0x{kernel_span:x}); {}",
+            info.header_summary(),
+        )));
+    };
+    if kernel_init_end > MAX_IDENTITY_RAM_SIZE as u64 {
+        return Err(HvError::InvalidKernelImage(format!(
+            "kernel span [0x{kernel_load_addr:x}..0x{kernel_init_end:x}) exceeds 1 GiB identity-mapped guest RAM; {}",
+            info.header_summary(),
+        )));
+    }
+
+    let initrd_addr = align_up_u64(kernel_init_end, 4096);
+    let Some(initrd_end) =
+        initrd_addr.checked_add(u64::try_from(initrd.len()).unwrap_or(u64::MAX))
+    else {
+        return Err(HvError::InvalidKernelImage(format!(
+            "initrd placement overflows u64; {}",
+            info.header_summary(),
+        )));
+    };
     if !initrd.is_empty() && initrd_end.saturating_sub(1) > u64::from(info.initrd_addr_max) {
-        return Err(HvError::BackendFailure {
-            code: -1,
-            context: "initrd placement exceeds bzImage initrd_addr_max",
-        });
+        return Err(HvError::InvalidKernelImage(format!(
+            "initrd end 0x{:x} exceeds bzImage initrd_addr_max 0x{:08x}; {}",
+            initrd_end.saturating_sub(1),
+            info.initrd_addr_max,
+            info.header_summary(),
+        )));
     }
 
     let required_ram = usize::try_from(initrd_end)
-        .map_err(|_| HvError::InvalidMemoryMapping("guest RAM layout overflows usize"))?
+        .map_err(|_| {
+            HvError::InvalidKernelImage(format!(
+                "guest RAM layout overflows usize; {}",
+                info.header_summary(),
+            ))
+        })?
         .saturating_add(EXTRA_RAM_HEADROOM)
         .max(MIN_GUEST_RAM_SIZE);
     let ram_size_u64 = align_up_u64(required_ram as u64, 0x0020_0000);
-    let ram_size = usize::try_from(ram_size_u64)
-        .map_err(|_| HvError::InvalidMemoryMapping("aligned guest RAM overflows usize"))?;
-    if ram_size > MAX_IDENTITY_RAM_SIZE {
-        return Err(HvError::InvalidMemoryMapping(
-            "Linux boot identity page tables cover up to 1 GiB guest RAM",
-        ));
+    let ram_size = usize::try_from(ram_size_u64).map_err(|_| {
+        HvError::InvalidKernelImage(format!(
+            "aligned guest RAM overflows usize; {}",
+            info.header_summary(),
+        ))
+    })?;
+    if ram_size > MAX_IDENTITY_RAM_SIZE || kernel_init_end > (ram_size as u64) {
+        return Err(HvError::InvalidKernelImage(format!(
+            "Linux boot identity page tables cover up to 1 GiB guest RAM (needed 0x{ram_size:x}, kernel_end=0x{kernel_init_end:x}); {}",
+            info.header_summary(),
+        )));
     }
 
     let memory = HostMemory::new_zeroed(ram_size)?;
@@ -511,6 +605,13 @@ pub fn prepare_linux_boot(
     memory.write_at(bp + HDR_TYPE_OF_LOADER_OFF, &[0xFF])?;
     let loadflags = info.loadflags | LOADFLAGS_LOADED_HIGH | LOADFLAGS_CAN_USE_HEAP;
     memory.write_at(bp + HDR_LOADFLAGS_OFF, &[loadflags])?;
+    let kernel_load_u32 = u32::try_from(kernel_load_addr).map_err(|_| {
+        HvError::InvalidKernelImage(format!(
+            "kernel_load_addr 0x{kernel_load_addr:x} exceeds 32-bit code32_start; {}",
+            info.header_summary(),
+        ))
+    })?;
+    memory.write_at(bp + HDR_CODE32_START_OFF, &kernel_load_u32.to_le_bytes())?;
     memory.write_at(bp + HDR_HEAP_END_PTR_OFF, &0xFE00_u16.to_le_bytes())?;
 
     let cmdline_u32 = u32::try_from(CMDLINE_ADDR).expect("CMDLINE_ADDR fits u32");
@@ -703,5 +804,96 @@ mod tests {
             .read_at(PD_MMIO_ADDR as usize + 503 * 8, &mut buf)
             .unwrap();
         assert_eq!(u64::from_le_bytes(buf), 0xFEE0_009B);
+
+        // Verify code32_start points to kernel_load_addr per 64-bit boot protocol.
+        let mut code32 = [0_u8; 4];
+        prep.memory
+            .read_at(BOOT_PARAMS_ADDR as usize + HDR_CODE32_START_OFF, &mut code32)
+            .unwrap();
+        assert_eq!(u32::from_le_bytes(code32) as u64, prep.kernel_load_addr);
+    }
+
+    #[test]
+    fn prepare_linux_boot_supports_non_relocatable_kernel_at_pref_address() {
+        let mut bz = synthetic_bzimage(8192);
+        bz[HDR_RELOCATABLE_OFF] = 0;
+        let pref = 0x0100_0000_u64;
+        bz[HDR_PREF_ADDRESS_OFF..HDR_PREF_ADDRESS_OFF + 8].copy_from_slice(&pref.to_le_bytes());
+        let initrd = vec![0x5A_u8; 4096];
+        let base_sregs = SpecialRegs {
+            cr0: 0x6000_0010,
+            ..SpecialRegs::default()
+        };
+
+        let prep = prepare_linux_boot(&bz, &initrd, PINNED_CMDLINE, base_sregs)
+            .expect("non-relocatable bzImage should load at pref_address");
+        assert_eq!(prep.info.relocatable_kernel, 0);
+        assert!(!prep.info.relocatable);
+        assert_eq!(prep.kernel_load_addr, pref);
+        assert_eq!(prep.initial_regs.rip, pref + 0x200);
+        assert!(prep.ram_size >= MIN_GUEST_RAM_SIZE);
+        assert!(pref + u64::from(prep.info.init_size) <= (prep.ram_size as u64));
+    }
+
+    #[test]
+    fn prepare_linux_boot_aligns_relocatable_kernel_at_or_above_pref_address() {
+        let mut bz = synthetic_bzimage(8192);
+        bz[HDR_RELOCATABLE_OFF] = 1;
+        bz[HDR_PREF_ADDRESS_OFF..HDR_PREF_ADDRESS_OFF + 8]
+            .copy_from_slice(&0x0100_1000_u64.to_le_bytes());
+        bz[HDR_KERNEL_ALIGNMENT_OFF..HDR_KERNEL_ALIGNMENT_OFF + 4]
+            .copy_from_slice(&0x0020_0000_u32.to_le_bytes());
+        let prep = prepare_linux_boot(&bz, &[], PINNED_CMDLINE, SpecialRegs::default())
+            .expect("relocatable bzImage with unaligned pref_address should align upward");
+        assert_eq!(prep.kernel_load_addr, 0x0120_0000);
+    }
+
+    fn assert_one_line_header_dump(err: &HvError) {
+        let msg = format!("{err}");
+        assert!(!msg.contains('\n'), "header dump must be one line: {msg}");
+        for field in [
+            "protocol_version=",
+            "loadflags=",
+            "xloadflags=",
+            "relocatable_kernel=",
+            "pref_address=",
+            "init_size=",
+            "kernel_alignment=",
+            "setup_sects=",
+            "payload_size=",
+        ] {
+            assert!(msg.contains(field), "rejection '{msg}' missing {field}");
+        }
+    }
+
+    #[test]
+    fn loader_rejections_include_one_line_header_dump_with_all_fields() {
+        let valid = synthetic_bzimage(4096);
+
+        let err_short = parse_bzimage(&valid[..64]).expect_err("truncated image");
+        assert_one_line_header_dump(&err_short);
+
+        let mut bad_magic = valid.clone();
+        bad_magic[HDR_MAGIC_OFF] = b'X';
+        assert_one_line_header_dump(&parse_bzimage(&bad_magic).expect_err("bad magic"));
+
+        let mut non_reloc_oob = valid.clone();
+        non_reloc_oob[HDR_RELOCATABLE_OFF] = 0;
+        non_reloc_oob[HDR_PREF_ADDRESS_OFF..HDR_PREF_ADDRESS_OFF + 8]
+            .copy_from_slice(&0x3F00_0000_u64.to_le_bytes());
+        non_reloc_oob[HDR_INIT_SIZE_OFF..HDR_INIT_SIZE_OFF + 4]
+            .copy_from_slice(&0x0400_0000_u32.to_le_bytes());
+        let err_oob = prepare_linux_boot(&non_reloc_oob, &[], PINNED_CMDLINE, SpecialRegs::default())
+            .expect_err("non-relocatable exceeding 1 GiB");
+        assert_one_line_header_dump(&err_oob);
+
+        let initrd = vec![0_u8; 4096];
+        let mut small_initrd_max = valid;
+        small_initrd_max[HDR_INITRD_ADDR_MAX_OFF..HDR_INITRD_ADDR_MAX_OFF + 4]
+            .copy_from_slice(&0x0010_0000_u32.to_le_bytes());
+        let err_initrd =
+            prepare_linux_boot(&small_initrd_max, &initrd, PINNED_CMDLINE, SpecialRegs::default())
+                .expect_err("initrd exceeding initrd_addr_max");
+        assert_one_line_header_dump(&err_initrd);
     }
 }

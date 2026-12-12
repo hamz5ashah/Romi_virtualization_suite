@@ -84,6 +84,24 @@ jobs:
           make -C "$kdir" ARCH=x86_64 tinyconfig
           "$kdir/scripts/kconfig/merge_config.sh" -m -O "$kdir" "$kdir/.config" tools/guest-kernel/romi-m1-x86_64.config
           make -C "$kdir" ARCH=x86_64 olddefconfig
+
+          missing_opts=0
+          while IFS= read -r opt_line; do
+            opt_line="${opt_line%$'\r'}"
+            case "$opt_line" in
+              ""|\#*) continue ;;
+            esac
+            opt_key="${opt_line%%=*}"
+            if ! awk -v target="$opt_line" '$0 == target { found=1; exit } END { exit !found }' "$kdir/.config"; then
+              actual_line="$(grep -E "^(# )?${opt_key}(=| )" "$kdir/.config" | head -n 1 || true)"
+              echo "ERROR: required fragment option '${opt_line}' missing or altered after merge_config+olddefconfig (final .config: '${actual_line:-<absent>}')" >&2
+              missing_opts=1
+            fi
+          done < tools/guest-kernel/romi-m1-x86_64.config
+          if [ "$missing_opts" -ne 0 ]; then
+            exit 1
+          fi
+
           make -C "$kdir" ARCH=x86_64 -j"$(nproc)" bzImage
 
           cp "$kdir/arch/x86/boot/bzImage" "${out_dir}/bzImage"

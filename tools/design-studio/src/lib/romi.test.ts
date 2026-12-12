@@ -894,9 +894,32 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
   );
 
   const guestKernelConfig = fs.readFileSync(path.join(repoRoot, 'tools/guest-kernel/romi-m1-x86_64.config'), 'utf8');
-  for (const cfg of ['CONFIG_64BIT=y', 'CONFIG_SERIAL_8250_CONSOLE=y', 'CONFIG_RD_GZIP=y', 'CONFIG_X86_MPPARSE=y', '# CONFIG_ACPI is not set']) {
+  for (const cfg of [
+    'CONFIG_64BIT=y',
+    'CONFIG_RELOCATABLE=y',
+    'CONFIG_PHYSICAL_ALIGN=0x200000',
+    'CONFIG_SERIAL_8250_CONSOLE=y',
+    'CONFIG_RD_GZIP=y',
+    'CONFIG_X86_MPPARSE=y',
+    'CONFIG_SHMEM=y',
+    '# CONFIG_RANDOMIZE_BASE is not set',
+    '# CONFIG_ACPI is not set',
+  ]) {
     assert.ok(guestKernelConfig.includes(cfg), `tools/guest-kernel/romi-m1-x86_64.config must set ${cfg}`);
   }
+  const ciYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/ci.yml'), 'utf8');
+  assert.ok(
+    ciYml.includes('missing_opts=1') && ciYml.includes('KERNEL_CONFIG'),
+    'ci.yml prepare-guest-kernel must fail on dropped fragment options and include KERNEL_CONFIG in the artifact'
+  );
+  const linuxBootRs = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/src/linux_boot.rs'), 'utf8');
+  assert.ok(
+    linuxBootRs.includes('relocatable_kernel == 0') ||
+      (linuxBootRs.includes('relocatable_kernel != 0') &&
+        linuxBootRs.includes('header_summary') &&
+        linuxBootRs.includes('MIN_GUEST_RAM_SIZE: usize = 128 * 1024 * 1024')),
+    'linux_boot.rs must support both relocatable and non-relocatable bzImages, require 128 MiB minimum RAM, and emit one-line header dumps'
+  );
   const initC = fs.readFileSync(path.join(repoRoot, 'tools/guest-kernel/init.c'), 'utf8');
   assert.ok(
     initC.includes('ROMI INIT OK\\n') && initC.includes('SYS_reboot') && !initC.includes('#include <'),

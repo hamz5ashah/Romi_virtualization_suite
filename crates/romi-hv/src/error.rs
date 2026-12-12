@@ -24,6 +24,8 @@ pub enum HvError {
     MemoryAccessOutOfBounds { addr: u64, size: usize },
     /// Memory permissions disallowed the attempted read, write, or execute access.
     PermissionDenied { addr: u64, access: &'static str },
+    /// Linux guest kernel image (`bzImage`) or boot layout validation failed.
+    InvalidKernelImage(String),
     /// Backend method is an explicit `STUB(romi)` awaiting host/ADR activation.
     NotImplemented {
         marker: &'static str,
@@ -87,6 +89,9 @@ impl fmt::Debug for HvError {
                 .field("addr", &format_args!("0x{addr:x}"))
                 .field("access", access)
                 .finish(),
+            Self::InvalidKernelImage(msg) => {
+                f.debug_tuple("InvalidKernelImage").field(msg).finish()
+            }
             Self::NotImplemented { marker, detail } => f
                 .debug_struct("NotImplemented")
                 .field("marker", marker)
@@ -174,6 +179,7 @@ impl fmt::Display for HvError {
             Self::PermissionDenied { addr, access } => {
                 write!(f, "guest {access} permission denied at 0x{addr:x}")
             }
+            Self::InvalidKernelImage(msg) => write!(f, "invalid kernel image: {msg}"),
             Self::NotImplemented { marker, detail } => {
                 write!(f, "{marker} not implemented: {detail}")
             }
@@ -264,5 +270,14 @@ mod tests {
         };
         assert!(format!("{einval}").contains("0x00000016"));
         assert!(format!("{einval:?}").contains("0x00000016"));
+
+        let img_err = HvError::InvalidKernelImage(
+            "bad magic; header[protocol_version=0x020f, relocatable_kernel=0]".to_owned(),
+        );
+        assert_eq!(
+            format!("{img_err}"),
+            "invalid kernel image: bad magic; header[protocol_version=0x020f, relocatable_kernel=0]"
+        );
+        assert!(format!("{img_err:?}").contains("InvalidKernelImage"));
     }
 }

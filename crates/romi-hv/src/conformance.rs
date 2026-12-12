@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+use std::collections::VecDeque;
+use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1160,6 +1162,8 @@ pub fn configure_long_mode_sregs(
     sregs
 }
 
+const MAX_RECENT_EXITS: usize = 16;
+
 fn format_serial_tail(bytes: &[u8], max_bytes: usize) -> String {
     let start = bytes.len().saturating_sub(max_bytes);
     String::from_utf8_lossy(&bytes[start..]).into_owned()
@@ -1169,6 +1173,90 @@ fn contains_romi_init_ok(bytes: &[u8]) -> bool {
     bytes
         .windows(b"ROMI INIT OK".len())
         .any(|w| w == b"ROMI INIT OK")
+}
+
+fn record_recent_exit(ring: &mut VecDeque<VmExit>, exit: VmExit) {
+    if ring.len() == MAX_RECENT_EXITS {
+        ring.pop_front();
+    }
+    ring.push_back(exit);
+}
+
+fn format_vm_exit_entry(exit: VmExit) -> String {
+    match exit {
+        VmExit::Pio {
+            direction,
+            port,
+            size,
+            value,
+        } => match direction {
+            IoDirection::In => format!("PioIn port=0x{port:04x} size={size} value=0x{value:08x}"),
+            IoDirection::Out => {
+                format!("PioOut port=0x{port:04x} size={size} value=0x{value:08x}")
+            }
+        },
+        VmExit::Mmio {
+            is_write,
+            addr,
+            size,
+            value,
+        } => {
+            let op = if is_write { "MmioWrite" } else { "MmioRead" };
+            format!("{op} addr=0x{addr:016x} size={size} value=0x{value:016x}")
+        }
+        VmExit::Hlt => "Hlt".to_owned(),
+        VmExit::Shutdown => "Shutdown".to_owned(),
+        VmExit::IoapicEoi { vector } => format!("IoapicEoi vector=0x{vector:02x}"),
+        VmExit::Unhandled { reason, detail } => {
+            format!("Unhandled reason=0x{reason:x} ({reason}) detail={detail}")
+        }
+    }
+}
+
+fn format_recent_exits(ring: &VecDeque<VmExit>) -> String {
+    if ring.is_empty() {
+        return "  <none>".to_owned();
+    }
+    let mut out = String::new();
+    for (idx, &exit) in ring.iter().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let _ = write!(out, "  [{idx:02}] {}", format_vm_exit_entry(exit));
+    }
+    out
+}
+
+fn format_boot_failure_diagnostics<V: Vcpu>(
+    vcpu: &V,
+    serial_bytes: &[u8],
+    recent_exits: &VecDeque<VmExit>,
+    halted: bool,
+) -> String {
+    let regs_line = match (vcpu.get_regs(), vcpu.get_sregs()) {
+        (Ok(regs), Ok(sregs)) => format!(
+            "RIP=0x{:016x} RSP=0x{:016x} CR0=0x{:016x} CR3=0x{:016x} CR4=0x{:016x} EFER=0x{:016x} halted={halted}",
+            regs.rip, regs.rsp, sregs.cr0, sregs.cr3, sregs.cr4, sregs.efer
+        ),
+        (Ok(regs), Err(err)) => format!(
+            "RIP=0x{:016x} RSP=0x{:016x} <get_sregs failed: {err}> halted={halted}",
+            regs.rip, regs.rsp
+        ),
+        (Err(err), Ok(sregs)) => format!(
+            "<get_regs failed: {err}> CR0=0x{:016x} CR3=0x{:016x} CR4=0x{:016x} EFER=0x{:016x} halted={halted}",
+            sregs.cr0, sregs.cr3, sregs.cr4, sregs.efer
+        ),
+        (Err(r_err), Err(s_err)) => {
+            format!("<get_regs failed: {r_err}; get_sregs failed: {s_err}> halted={halted}")
+        }
+    };
+
+    format!(
+        "--- vCPU state ---\n{regs_line}\n--- Last {} VM exits ---\n{}\n--- Serial tail (last 8 KiB) ---\n{}",
+        recent_exits.len(),
+        format_recent_exits(recent_exits),
+        format_serial_tail(serial_bytes, 8192),
+    )
 }
 
 /// Shared `M1-04` conformance runner: boots an unmodified Linux `x86-64` `bzImage` + `initramfs`
@@ -1263,7 +1351,8 @@ pub fn boot_linux_to_init<H: Hypervisor>(
     let mut tick_rem_ns: u128 = 0;
     let mut prev_uart_irq = false;
     let mut clean_shutdown = false;
-    let mut last_exit: Option<VmExit> = None;
+    let mut halted = false;
+    let mut recent_exits: VecDeque<VmExit> = VecDeque::with_capacity(MAX_RECENT_EXITS);
 
     while started.elapsed() < LINUX_BOOT_TIMEOUT {
         let now = Instant::now();
@@ -1288,8 +1377,20 @@ pub fn boot_linux_to_init<H: Hypervisor>(
             }
         }
 
-        let exit = vcpu.run().expect("run Linux boot vCPU");
-        last_exit = Some(exit);
+        let exit = match vcpu.run() {
+            Ok(exit) => exit,
+            Err(err) => {
+                let serial_now = sink.snapshot();
+                let diag =
+                    format_boot_failure_diagnostics(&vcpu, &serial_now, &recent_exits, halted);
+                panic!(
+                    "Linux boot vcpu.run() failed after {:?}: {err}\n{diag}",
+                    started.elapsed()
+                );
+            }
+        };
+        halted = matches!(exit, VmExit::Hlt);
+        record_recent_exit(&mut recent_exits, exit);
 
         match exit {
             VmExit::Mmio {
@@ -1307,6 +1408,14 @@ pub fn boot_linux_to_init<H: Hypervisor>(
                 ..
             } => {
                 let value = mmio_bus.read(addr, size);
+                if let Some(last) = recent_exits.back_mut() {
+                    *last = VmExit::Mmio {
+                        is_write: false,
+                        addr,
+                        size,
+                        value,
+                    };
+                }
                 vcpu.complete_mmio_read(value)
                     .expect("complete MMIO read during Linux boot");
             }
@@ -1350,6 +1459,14 @@ pub fn boot_linux_to_init<H: Hypervisor>(
                 ..
             } => {
                 let value = pio_bus.read(port, size);
+                if let Some(last) = recent_exits.back_mut() {
+                    *last = VmExit::Pio {
+                        direction: IoDirection::In,
+                        port,
+                        size,
+                        value,
+                    };
+                }
                 let mut regs = vcpu.get_regs().expect("get_regs on PIO IN");
                 regs.rax = inject_pio_in_rax(regs.rax, size, value).expect("inject PIO IN");
                 vcpu.set_regs(&regs).expect("set_regs on PIO IN");
@@ -1378,28 +1495,31 @@ pub fn boot_linux_to_init<H: Hypervisor>(
             }
             VmExit::Unhandled { reason, detail } => {
                 let serial_now = sink.snapshot();
+                let diag =
+                    format_boot_failure_diagnostics(&vcpu, &serial_now, &recent_exits, halted);
                 panic!(
-                    "Linux boot stopped with VmExit::Unhandled(reason={reason}, detail={detail:?}) after {:?}\n--- Serial tail (last 8 KiB) ---\n{}",
-                    started.elapsed(),
-                    format_serial_tail(&serial_now, 8192)
+                    "Linux boot stopped with VmExit::Unhandled(reason={reason}, detail={detail:?}) after {:?}\n{diag}",
+                    started.elapsed()
                 );
             }
         }
     }
 
     let serial_out = sink.snapshot();
-    assert!(
-        clean_shutdown,
-        "Linux boot did not cleanly shut down or reboot within {:?}; last_exit={last_exit:?}\n--- Serial tail (last 8 KiB) ---\n{}",
-        started.elapsed(),
-        format_serial_tail(&serial_out, 8192)
-    );
-    assert!(
-        contains_romi_init_ok(&serial_out),
-        "Linux boot serial log did not contain ROMI INIT OK after {:?}; last_exit={last_exit:?}\n--- Serial tail (last 8 KiB) ---\n{}",
-        started.elapsed(),
-        format_serial_tail(&serial_out, 8192)
-    );
+    if !clean_shutdown {
+        let diag = format_boot_failure_diagnostics(&vcpu, &serial_out, &recent_exits, halted);
+        panic!(
+            "Linux boot did not cleanly shut down or reboot within {:?}\n{diag}",
+            started.elapsed()
+        );
+    }
+    if !contains_romi_init_ok(&serial_out) {
+        let diag = format_boot_failure_diagnostics(&vcpu, &serial_out, &recent_exits, halted);
+        panic!(
+            "Linux boot serial log did not contain ROMI INIT OK after {:?}\n{diag}",
+            started.elapsed()
+        );
+    }
 
     serial_out
 }
@@ -1469,5 +1589,36 @@ mod tests {
         ));
         assert_eq!(format_serial_tail(b"abcdef", 4), "cdef");
         assert_eq!(format_serial_tail(b"abc", 10), "abc");
+    }
+
+    #[test]
+    fn recent_exit_ring_keeps_last_16_and_formats_ports_addresses_and_sizes() {
+        let mut ring = VecDeque::with_capacity(MAX_RECENT_EXITS);
+        for i in 0_u32..20 {
+            record_recent_exit(
+                &mut ring,
+                VmExit::Pio {
+                    direction: IoDirection::Out,
+                    port: 0x03F8,
+                    size: 1,
+                    value: i,
+                },
+            );
+        }
+        record_recent_exit(
+            &mut ring,
+            VmExit::Mmio {
+                is_write: false,
+                addr: 0xFEC0_0010,
+                size: 4,
+                value: 0xDEAD_BEEF,
+            },
+        );
+        assert_eq!(ring.len(), MAX_RECENT_EXITS);
+
+        let formatted = format_recent_exits(&ring);
+        assert!(!formatted.contains("value=0x00000004"));
+        assert!(formatted.contains("PioOut port=0x03f8 size=1 value=0x00000005"));
+        assert!(formatted.contains("MmioRead addr=0x00000000fec00010 size=4 value=0x00000000deadbeef"));
     }
 }
