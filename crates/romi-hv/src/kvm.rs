@@ -12,7 +12,8 @@ use crate::memory::{validate_mapping, HostMemory, MemoryPermissions, MemoryRegio
 pub use crate::regs::check_sregs_kernel_rules;
 use crate::regs::{DescriptorTable, SegmentReg, SpecialRegs, StandardRegs};
 use crate::traits::{
-    Hypervisor, InterruptMessage, IoDirection, Vcpu, VirtualMachine, VmConfig, VmExit,
+    Hypervisor, InterruptInjector, InterruptMessage, IoDirection, Vcpu, VirtualMachine, VmConfig,
+    VmExit,
 };
 
 const PAGE_SIZE: usize = 4096;
@@ -738,6 +739,43 @@ pub struct KvmVm {
     inner: Arc<Mutex<KvmVmInner>>,
 }
 
+#[derive(Debug, Clone)]
+struct KvmInterruptInjector {
+    inner: Arc<Mutex<KvmVmInner>>,
+}
+
+fn send_kvm_msi(inner: &Mutex<KvmVmInner>, msg: InterruptMessage) -> HvResult<()> {
+    let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+    if !guard.lapic_enabled {
+        return Err(HvError::BackendFailure {
+            code: 22,
+            context: "inject_interrupt requires VmConfig::with_lapic()",
+        });
+    }
+    let (address_lo, data) = msg.to_x86_msi_pair();
+    let msi = KvmMsi {
+        address_lo,
+        address_hi: 0,
+        data,
+        flags: 0,
+        devid: 0,
+        pad: [0; 12],
+    };
+    let msi_ptr: *const KvmMsi = &msi;
+    // SAFETY: `guard.vm_fd` is open with split-irqchip enabled and `msi_ptr` is initialized.
+    let rc = unsafe { ioctl(guard.vm_fd.raw(), KVM_SIGNAL_MSI, msi_ptr) };
+    if rc < 0 {
+        return Err(kvm_backend_err!("KVM_SIGNAL_MSI"));
+    }
+    Ok(())
+}
+
+impl InterruptInjector for KvmInterruptInjector {
+    fn inject_interrupt(&self, msg: InterruptMessage) -> HvResult<()> {
+        send_kvm_msi(&self.inner, msg)
+    }
+}
+
 impl VirtualMachine for KvmVm {
     type Vcpu = KvmVcpu;
 
@@ -881,29 +919,13 @@ impl VirtualMachine for KvmVm {
     }
 
     fn inject_interrupt(&mut self, msg: InterruptMessage) -> HvResult<()> {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if !guard.lapic_enabled {
-            return Err(HvError::BackendFailure {
-                code: 22,
-                context: "inject_interrupt requires VmConfig::with_lapic()",
-            });
-        }
-        let (address_lo, data) = msg.to_x86_msi_pair();
-        let msi = KvmMsi {
-            address_lo,
-            address_hi: 0,
-            data,
-            flags: 0,
-            devid: 0,
-            pad: [0; 12],
-        };
-        let msi_ptr: *const KvmMsi = &msi;
-        // SAFETY: `guard.vm_fd` is open with split-irqchip enabled and `msi_ptr` is initialized.
-        let rc = unsafe { ioctl(guard.vm_fd.raw(), KVM_SIGNAL_MSI, msi_ptr) };
-        if rc < 0 {
-            return Err(kvm_backend_err!("KVM_SIGNAL_MSI"));
-        }
-        Ok(())
+        send_kvm_msi(&self.inner, msg)
+    }
+
+    fn interrupt_injector(&self) -> Arc<dyn InterruptInjector> {
+        Arc::new(KvmInterruptInjector {
+            inner: Arc::clone(&self.inner),
+        })
     }
 }
 

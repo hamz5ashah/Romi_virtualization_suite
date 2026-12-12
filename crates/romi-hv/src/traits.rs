@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+use std::sync::Arc;
+
 use crate::error::HvResult;
 use crate::memory::{HostMemory, MemoryPermissions};
 use crate::regs::{SpecialRegs, StandardRegs};
@@ -144,6 +146,12 @@ pub trait Hypervisor {
     fn create_vm_with_config(&self, config: VmConfig) -> HvResult<Self::Vm>;
 }
 
+/// Thread-safe handle for asynchronous interrupt injection from timer/device threads.
+pub trait InterruptInjector: Send + Sync {
+    /// Injects an MSI or I/O APIC [`InterruptMessage`] into the in-hypervisor Local APIC.
+    fn inject_interrupt(&self, msg: InterruptMessage) -> HvResult<()>;
+}
+
 /// Isolated guest virtual machine partition.
 pub trait VirtualMachine {
     type Vcpu: Vcpu;
@@ -165,6 +173,9 @@ pub trait VirtualMachine {
 
     /// Injects an MSI or I/O APIC [`InterruptMessage`] into the in-hypervisor Local APIC.
     fn inject_interrupt(&mut self, msg: InterruptMessage) -> HvResult<()>;
+
+    /// Returns a thread-safe [`InterruptInjector`] handle for this VM partition.
+    fn interrupt_injector(&self) -> Arc<dyn InterruptInjector>;
 }
 
 /// Virtual processor execution handle.

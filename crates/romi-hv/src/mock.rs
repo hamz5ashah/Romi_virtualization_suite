@@ -15,7 +15,8 @@ use crate::memory::{validate_mapping, HostMemory, MemoryPermissions, MemoryRegio
 use crate::mmio_decode::{apply_mmio_read_to_regs, GpReg};
 use crate::regs::{SpecialRegs, StandardRegs};
 use crate::traits::{
-    Hypervisor, InterruptMessage, IoDirection, Vcpu, VirtualMachine, VmConfig, VmExit,
+    Hypervisor, InterruptInjector, InterruptMessage, IoDirection, Vcpu, VirtualMachine, VmConfig,
+    VmExit,
 };
 
 const LAPIC_BASE: u64 = 0xFEE0_0000;
@@ -71,6 +72,40 @@ impl Hypervisor for MockHypervisor {
 #[derive(Debug)]
 pub struct MockVm {
     state: Arc<Mutex<MockVmState>>,
+}
+
+#[derive(Debug, Clone)]
+struct MockInterruptInjector {
+    state: Arc<Mutex<MockVmState>>,
+}
+
+fn push_mock_interrupt(state: &Mutex<MockVmState>, msg: InterruptMessage) -> HvResult<()> {
+    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+    if !guard.lapic_enabled {
+        return Err(HvError::BackendFailure {
+            code: 22,
+            context: "inject_interrupt requires VmConfig::with_lapic()",
+        });
+    }
+    guard.pending_interrupts.push_back(msg.vector);
+    Ok(())
+}
+
+impl InterruptInjector for MockInterruptInjector {
+    fn inject_interrupt(&self, msg: InterruptMessage) -> HvResult<()> {
+        push_mock_interrupt(&self.state, msg)
+    }
+}
+
+impl MockVm {
+    pub fn drain_pending_interrupts(&self) -> Vec<u8> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pending_interrupts
+            .drain(..)
+            .collect()
+    }
 }
 
 impl VirtualMachine for MockVm {
@@ -130,15 +165,13 @@ impl VirtualMachine for MockVm {
     }
 
     fn inject_interrupt(&mut self, msg: InterruptMessage) -> HvResult<()> {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if !guard.lapic_enabled {
-            return Err(HvError::BackendFailure {
-                code: 22,
-                context: "inject_interrupt requires VmConfig::with_lapic()",
-            });
-        }
-        guard.pending_interrupts.push_back(msg.vector);
-        Ok(())
+        push_mock_interrupt(&self.state, msg)
+    }
+
+    fn interrupt_injector(&self) -> Arc<dyn InterruptInjector> {
+        Arc::new(MockInterruptInjector {
+            state: Arc::clone(&self.state),
+        })
     }
 }
 

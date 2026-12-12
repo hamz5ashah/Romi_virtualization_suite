@@ -200,6 +200,7 @@ test('repository artifacts exist on disk: ADRs 0001-0008, threat model, CI, virt
     'crates/romi-hv/src/linux_boot.rs',
     'crates/romi-hv/src/memory.rs',
     'crates/romi-hv/src/mmio_decode.rs',
+    'crates/romi-hv/src/pit_timer.rs',
     'crates/romi-hv/src/regs.rs',
     'crates/romi-hv/src/traits.rs',
     'crates/romi-hv/src/conformance.rs',
@@ -351,11 +352,14 @@ test('CI workflow pins every uses: entry to a 40-char commit SHA, checks /dev/kv
     'MMIO64\\n',
     'IRQ\\n',
     'TICK\\n',
+    'PIT\\n',
     'ROMI INIT OK\\n',
+    'pit_irq0_ticks_without_exits',
     'M1-02 UART evidence',
     'M1-03 MMIO widths evidence',
     'M1-03 UART IRQ4 evidence',
     'M1-03 LAPIC timer evidence',
+    'M1-04 PIT IRQ0 no-exit evidence',
     'M1-04 Linux boot evidence',
     'ROMI_REQUIRE_HV',
     '--nocapture',
@@ -373,7 +377,7 @@ test('CI workflow pins every uses: entry to a 40-char commit SHA, checks /dev/kv
   assert.equal(/cargo\s+fmt\s+--all\s+--\s+--check/.test(ci), false, 'ci.yml should run cargo fmt --all without --check');
   assert.equal(/grep\s+-F[xq]*x/.test(ci), false, 'ci.yml must not anchor GUEST OUTPUT checks with grep -x');
   assert.equal(/\.Trim\(\)\s*-eq\s*'GUEST OUTPUT:/.test(ci), false, 'ci.yml must not require exact full-line Trim() -eq for GUEST OUTPUT');
-  for (const label of ['OK\\n', 'OK64\\n', 'UART\\n', 'MMIO64\\n', 'IRQ\\n', 'TICK\\n', 'ROMI INIT OK\\n']) {
+  for (const label of ['OK\\n', 'OK64\\n', 'UART\\n', 'MMIO64\\n', 'IRQ\\n', 'TICK\\n', 'PIT\\n', 'ROMI INIT OK\\n']) {
     assert.ok(
       ci.includes(`grep -Fq 'GUEST OUTPUT: "${label}"'`) && ci.includes(`grep -F 'GUEST OUTPUT: "${label}"'`),
       `ci.yml Ubuntu steps must match GUEST OUTPUT: "${label}" using grep -F substring search`
@@ -714,6 +718,7 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
     'crates/romi-hv/src/linux_boot.rs',
     'crates/romi-hv/src/memory.rs',
     'crates/romi-hv/src/mmio_decode.rs',
+    'crates/romi-hv/src/pit_timer.rs',
     'crates/romi-hv/src/regs.rs',
     'crates/romi-hv/src/traits.rs',
     'crates/romi-hv/src/conformance.rs',
@@ -841,9 +846,12 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
   assert.ok(
     interruptGuestTest.includes('assert_uart_thre_irq_wakes_hlt_and_prints_irq') &&
       interruptGuestTest.includes('assert_lapic_oneshot_timer_wakes_hlt_and_prints_tick') &&
+      interruptGuestTest.includes('assert_pit_irq0_ticks_without_exits') &&
+      interruptGuestTest.includes('pit_irq0_ticks_without_exits') &&
+      interruptGuestTest.includes('b"PIT\\n"') &&
       interruptGuestTest.includes('ROMI_REQUIRE_HV') &&
       interruptGuestTest.includes('eprintln!("\\nGUEST OUTPUT:'),
-    'interrupt_guest.rs must run both shared IRQ4 & LAPIC timer tests and print GUEST OUTPUT on its own line'
+    'interrupt_guest.rs must run shared IRQ4, LAPIC timer, and no-exit PIT IRQ0 tests and print GUEST OUTPUT on its own line'
   );
 
   const linuxBootGuestTest = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/tests/linux_boot_guest.rs'), 'utf8');
@@ -865,11 +873,41 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
       devicesLibRs.includes('MmioBus') &&
       devicesLibRs.includes('Ioapic') &&
       devicesLibRs.includes('Pit8254') &&
+      devicesLibRs.includes('PitClock') &&
+      devicesLibRs.includes('InstantPitClock') &&
+      devicesLibRs.includes('FakePitClock') &&
       devicesLibRs.includes('Pic8259') &&
       devicesLibRs.includes('PortIoBus') &&
       devicesLibRs.includes('SystemControlPortB') &&
       devicesLibRs.includes('Uart16550'),
-    'crates/romi-devices/src/lib.rs must export PC platform stubs alongside bus/APIC/PIT/PIC/UART models'
+    'crates/romi-devices/src/lib.rs must export PC platform stubs alongside clock-driven PIT/bus/APIC/PIC/UART models'
+  );
+
+  const pitRs = fs.readFileSync(path.join(repoRoot, 'crates/romi-devices/src/pit.rs'), 'utf8');
+  assert.ok(
+    pitRs.includes('trait PitClock') &&
+      pitRs.includes('InstantPitClock') &&
+      pitRs.includes('FakePitClock') &&
+      pitRs.includes('sync_to_clock') &&
+      pitRs.includes('refresh_bit') &&
+      pitRs.includes('next_irq0_delay') &&
+      pitRs.includes('irq0_epoch'),
+    'pit.rs must implement clock-driven lazy PIT updates, FakePitClock, InstantPitClock, and IRQ0 waker hooks'
+  );
+
+  const sysctrlRs = fs.readFileSync(path.join(repoRoot, 'crates/romi-devices/src/sysctrl.rs'), 'utf8');
+  assert.ok(
+    sysctrlRs.includes('refresh_bit') && sysctrlRs.includes('0x10_u8') && sysctrlRs.includes('0x20_u8'),
+    'sysctrl.rs must expose refresh bit 4 (0x10) and PIT Channel 2 OUT2 bit 5 (0x20) on port 0x61'
+  );
+
+  const pitTimerRs = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/src/pit_timer.rs'), 'utf8');
+  assert.ok(
+    pitTimerRs.includes('PitIrq0Thread') &&
+      pitTimerRs.includes('InterruptInjector') &&
+      pitTimerRs.includes('"pit-irq0"') &&
+      pitTimerRs.includes('PIT_IRQ0_GSI_PIN'),
+    'pit_timer.rs must implement the async pit-irq0 background thread over InterruptInjector'
   );
 
   const conformanceRs = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/src/conformance.rs'), 'utf8');
@@ -884,13 +922,19 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
       conformanceRs.includes('b"IRQ\\n"') &&
       conformanceRs.includes('assert_lapic_oneshot_timer_wakes_hlt_and_prints_tick') &&
       conformanceRs.includes('b"TICK\\n"') &&
+      conformanceRs.includes('assert_pit_irq0_ticks_without_exits') &&
+      conformanceRs.includes('b"PIT\\n"') &&
+      conformanceRs.includes('PitIrq0Thread') &&
+      conformanceRs.includes('ioapic_pin2_redir') &&
+      conformanceRs.includes('irq0_pulses_delivered') &&
+      conformanceRs.includes('injected_interrupt_count') &&
       conformanceRs.includes('boot_linux_to_init') &&
       conformanceRs.includes('b"ROMI INIT OK"') &&
       conformanceRs.includes('PortIoBus') &&
       conformanceRs.includes('MmioBus') &&
       conformanceRs.includes('Ioapic') &&
       conformanceRs.includes('Uart16550'),
-    'conformance.rs must route M1-02, M1-03, and M1-04 tests through shared device buses and models'
+    'conformance.rs must route M1-02, M1-03, and M1-04 tests (including async PIT IRQ0 and diagnostics) through shared device buses and models'
   );
 
   const guestKernelConfig = fs.readFileSync(path.join(repoRoot, 'tools/guest-kernel/romi-m1-x86_64.config'), 'utf8');

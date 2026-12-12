@@ -3,26 +3,24 @@
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use romi_devices::uart::{COM1_BASE_PORT, UART_PORT_LEN};
 use romi_devices::{
-    register_kbd8042, register_pic8259, CmosRtc, FastA20ResetPort92, InMemorySink, Ioapic,
-    IoapicDeliveryMode, IoapicDestinationMode, IoapicIrqMessage, Kbd8042, MmioBus, MmioDevice,
-    MmioRange, Pic8259, Pit8254, PortIoBus, PortRange, SystemControlPortB, Uart16550,
-    CMOS_BASE_PORT, CMOS_PORT_LEN, IOAPIC_DEFAULT_BASE, IOAPIC_MMIO_LEN, PIT_BASE_PORT,
-    PIT_FREQUENCY_HZ, PIT_PORT_LEN, PORT92_FAST_RESET_PORT, SYSTEM_CONTROL_B_PORT,
+    register_kbd8042, register_pic8259, CmosRtc, FastA20ResetPort92, InMemorySink, Ioapic, Kbd8042,
+    MmioBus, MmioDevice, MmioRange, Pic8259, Pit8254, PortIoBus, PortRange, SystemControlPortB,
+    Uart16550, CMOS_BASE_PORT, CMOS_PORT_LEN, IOAPIC_DEFAULT_BASE, IOAPIC_MMIO_LEN, PIT_BASE_PORT,
+    PIT_PORT_LEN, PORT92_FAST_RESET_PORT, SYSTEM_CONTROL_B_PORT,
 };
 
 use crate::error::HvError;
 use crate::linux_boot::{prepare_linux_boot, PINNED_CMDLINE};
 use crate::memory::{HostMemory, MemoryPermissions};
+use crate::pit_timer::{interrupt_message_from_ioapic, PitIrq0Thread, PIT_IRQ0_GSI_PIN};
 use crate::regs::{check_sregs_kernel_rules, DescriptorTable, SpecialRegs, StandardRegs};
-use crate::traits::{
-    Hypervisor, InterruptDeliveryMode, InterruptDestinationMode, InterruptMessage,
-    InterruptTriggerMode, IoDirection, Vcpu, VirtualMachine, VmConfig, VmExit,
-};
+use crate::traits::{Hypervisor, IoDirection, Vcpu, VirtualMachine, VmConfig, VmExit};
 
 const COM1_DATA: u16 = 0x03F8;
 const COM1_LSR: u16 = 0x03FD;
@@ -70,24 +68,6 @@ pub fn attach_shared_com1_uart(
     bus.register(range, Box::new(Arc::clone(&uart)))
         .expect("register shared COM1 UART on PortIoBus");
     (uart, sink)
-}
-
-fn interrupt_message_from_ioapic(msg: IoapicIrqMessage) -> InterruptMessage {
-    InterruptMessage {
-        vector: msg.vector,
-        destination: msg.destination,
-        destination_mode: match msg.destination_mode {
-            IoapicDestinationMode::Physical => InterruptDestinationMode::Physical,
-            IoapicDestinationMode::Logical => InterruptDestinationMode::Logical,
-        },
-        delivery_mode: match msg.delivery_mode {
-            IoapicDeliveryMode::Fixed => InterruptDeliveryMode::Fixed,
-            IoapicDeliveryMode::LowestPriority => InterruptDeliveryMode::LowestPriority,
-            IoapicDeliveryMode::Nmi => InterruptDeliveryMode::Nmi,
-        },
-        trigger_mode: InterruptTriggerMode::Edge,
-        level_assert: true,
-    }
 }
 
 /// Runs `vcpu` until `VmExit::Hlt`, serving all port-I/O exits through `bus`.
@@ -1094,6 +1074,214 @@ pub fn assert_lapic_oneshot_timer_wakes_hlt_and_prints_tick<H: Hypervisor>(hv: &
     output
 }
 
+/// Shared conformance test: asynchronous `"pit-irq0"` thread drives PIT Channel 0 through
+/// [`Ioapic`] pin 2 -> vector `0x30` via [`crate::InterruptInjector`] while the 64-bit guest spins
+/// purely in RAM (zero `HLT`, zero port I/O exits during the wait), delivering >= 5 ticks within
+/// 500 ms and printing `"PIT\n"` to COM1 on both KVM and WHP.
+pub fn assert_pit_irq0_ticks_without_exits<H: Hypervisor>(hv: &H) -> Vec<u8> {
+    const PML4_ADDR: u64 = 0x1000;
+    const GDT_ADDR: u64 = 0x4000;
+    const CODE_ADDR: u64 = 0x4100;
+    const ISR_ADDR: u64 = 0x4300;
+    const STACK_TOP: u64 = 0x6000;
+    const TICK_COUNT_ADDR: u64 = 0x6100;
+    const IDT_ADDR: u64 = 0x7000;
+    const PD_MMIO_ADDR: u64 = 0x8000;
+
+    const PIT_VECTOR: u8 = 0x30;
+
+    let mut vm = hv
+        .create_vm_with_config(VmConfig::with_lapic())
+        .expect("create_vm_with_config(with_lapic) should succeed");
+    let mem = HostMemory::new_zeroed(9 * 4096).expect("allocate 36 KiB guest RAM");
+    setup_long_mode_page_tables_and_gdt(&mem, Some(PD_MMIO_ADDR));
+    write_idt_gate_64(&mem, IDT_ADDR, PIT_VECTOR, 0x08, ISR_ADDR);
+
+    #[rustfmt::skip]
+    let guest_main: &[u8] = &[
+        0xB8, 0xF0, 0x00, 0xE0, 0xFE,       // mov eax, 0xFEE0_00F0 (LAPIC SVR)
+        0xC7, 0x00, 0xFF, 0x01, 0x00, 0x00, // mov dword ptr [rax], 0x1FF
+        0xB8, 0x00, 0x00, 0xC0, 0xFE,       // mov eax, 0xFEC0_0000 (IOAPIC IOREGSEL)
+        0xB9, 0x10, 0x00, 0xC0, 0xFE,       // mov ecx, 0xFEC0_0010 (IOAPIC IOWIN)
+        0xC7, 0x00, 0x14, 0x00, 0x00, 0x00, // mov dword ptr [rax], 0x14 (REDTBL[2] lo)
+        0xC7, 0x01, PIT_VECTOR, 0x00, 0x00, 0x00, // mov dword ptr [rcx], 0x30 (edge, unmasked, Fixed)
+        0xC7, 0x00, 0x15, 0x00, 0x00, 0x00, // mov dword ptr [rax], 0x15 (REDTBL[2] hi)
+        0xC7, 0x01, 0x00, 0x00, 0x00, 0x00, // mov dword ptr [rcx], 0x00 (dest APIC ID 0)
+        0xBA, 0x43, 0x00, 0x00, 0x00,       // mov edx, 0x0043 (PIT control)
+        0xB0, 0x34,                         // mov al, 0x34 (Ch0, Lo+Hi, Mode 2, Binary)
+        0xEE,                               // out dx, al
+        0xBA, 0x40, 0x00, 0x00, 0x00,       // mov edx, 0x0040 (PIT Ch0 data)
+        0xB0, 0x9C,                         // mov al, 0x9C (11932 & 0xFF -> ~100 Hz)
+        0xEE,                               // out dx, al
+        0xB0, 0x2E,                         // mov al, 0x2E (11932 >> 8)
+        0xEE,                               // out dx, al
+        0xFB,                               // sti
+        0xB8, 0x00, 0x61, 0x00, 0x00,       // mov eax, 0x6100 (TICK_COUNT_ADDR)
+        // spin_loop (pure RAM, no HLT, no port I/O):
+        0x8B, 0x08,                         // mov ecx, dword ptr [rax]
+        0x83, 0xF9, 0x05,                   // cmp ecx, 5
+        0x72, 0xF9,                         // jb spin_loop (-7)
+        0xBA, 0xF8, 0x03, 0x00, 0x00,       // mov edx, 0x03F8 (COM1 THR)
+        0xB0, b'P', 0xEE,
+        0xB0, b'I', 0xEE,
+        0xB0, b'T', 0xEE,
+        0xB0, b'\n', 0xEE,
+        0xBA, 0x10, 0x05, 0x00, 0x00,       // mov edx, 0x0510 (test exit port)
+        0x31, 0xC0,                         // xor eax, eax
+        0xEE,                               // out dx, al
+    ];
+
+    #[rustfmt::skip]
+    let guest_isr: &[u8] = &[
+        0x50,                               // push rax
+        0xB8, 0x00, 0x61, 0x00, 0x00,       // mov eax, 0x6100 (TICK_COUNT_ADDR)
+        0xFF, 0x00,                         // inc dword ptr [rax]
+        0xB8, 0xB0, 0x00, 0xE0, 0xFE,       // mov eax, 0xFEE0_00B0 (LAPIC EOI)
+        0xC7, 0x00, 0x00, 0x00, 0x00, 0x00, // mov dword ptr [rax], 0
+        0x58,                               // pop rax
+        0x48, 0xCF,                         // iretq
+    ];
+
+    mem.write_at(CODE_ADDR as usize, guest_main)
+        .expect("write PIT async guest main");
+    mem.write_at(ISR_ADDR as usize, guest_isr)
+        .expect("write PIT async guest ISR");
+
+    vm.map_memory(0, 0x0000, mem.clone(), MemoryPermissions::READ_WRITE_EXEC)
+        .expect("map guest RAM");
+
+    let mut vcpu = vm.create_vcpu(0).expect("create vcpu 0");
+    let mut sregs =
+        configure_long_mode_sregs(vcpu.get_sregs().expect("sregs"), PML4_ADDR, GDT_ADDR);
+    sregs.idt = DescriptorTable {
+        base: IDT_ADDR,
+        limit: 0x0FFF,
+    };
+    vcpu.set_sregs(&sregs).expect("set 64-bit sregs with IDT");
+    vcpu.set_regs(&StandardRegs {
+        rip: CODE_ADDR,
+        rsp: STACK_TOP,
+        rflags: 0x0002,
+        ..StandardRegs::default()
+    })
+    .expect("set initial 64-bit regs");
+
+    let mut pio_bus = PortIoBus::new();
+    let sink = attach_com1_uart(&mut pio_bus);
+
+    let pit = Arc::new(Mutex::new(Pit8254::new()));
+    pio_bus
+        .register(
+            PortRange::new(PIT_BASE_PORT, PIT_PORT_LEN).expect("PIT port range"),
+            Box::new(Arc::clone(&pit)),
+        )
+        .expect("register PIT on PortIoBus");
+
+    let ioapic = Arc::new(Mutex::new(Ioapic::new()));
+    let mut mmio_bus = MmioBus::new();
+    mmio_bus
+        .register(
+            MmioRange::new(IOAPIC_DEFAULT_BASE, IOAPIC_MMIO_LEN).expect("IOAPIC range"),
+            Box::new(Arc::clone(&ioapic)),
+        )
+        .expect("register IOAPIC on MmioBus");
+
+    let injected_interrupts = Arc::new(AtomicU64::new(0));
+    let mut pit_timer = PitIrq0Thread::spawn(
+        Arc::clone(&pit),
+        Arc::clone(&ioapic),
+        vm.interrupt_injector(),
+        PIT_IRQ0_GSI_PIN,
+        Arc::clone(&injected_interrupts),
+    )
+    .expect("spawn pit-irq0 background thread");
+
+    let started = Instant::now();
+    let mut clean_exit = false;
+
+    for _ in 0..DEFAULT_MAX_EXITS {
+        match vcpu.run().expect("run PIT IRQ0 spin guest") {
+            VmExit::Mmio {
+                is_write: true,
+                addr,
+                size,
+                value,
+            } => {
+                mmio_bus.write(addr, size, value);
+            }
+            VmExit::Mmio {
+                is_write: false,
+                addr,
+                size,
+                ..
+            } => {
+                let value = mmio_bus.read(addr, size);
+                vcpu.complete_mmio_read(value)
+                    .expect("complete IOAPIC MMIO read");
+            }
+            VmExit::Pio {
+                direction: IoDirection::Out,
+                port,
+                size,
+                value,
+            } => {
+                if port == TEST_EXIT_PORT {
+                    clean_exit = true;
+                    break;
+                }
+                pio_bus.write(port, size, value);
+            }
+            VmExit::Pio {
+                direction: IoDirection::In,
+                port,
+                size,
+                ..
+            } => {
+                let value = pio_bus.read(port, size);
+                let mut regs = vcpu.get_regs().expect("get_regs");
+                regs.rax = inject_pio_in_rax(regs.rax, size, value).expect("inject PIO IN");
+                vcpu.set_regs(&regs).expect("set_regs");
+            }
+            VmExit::IoapicEoi { vector } => {
+                ioapic.lock().unwrap_or_else(|e| e.into_inner()).eoi(vector);
+            }
+            VmExit::Hlt => {
+                panic!("PIT IRQ0 no-exit spin guest must never execute HLT");
+            }
+            other => {
+                panic!("unexpected VmExit in assert_pit_irq0_ticks_without_exits: {other:?}")
+            }
+        }
+    }
+
+    let elapsed = started.elapsed();
+    let pulses = pit_timer.pulses_delivered();
+    let injected = pit_timer.injected_interrupts();
+    pit_timer.stop();
+
+    assert!(
+        clean_exit,
+        "PIT IRQ0 guest must receive >= 5 interrupts while spinning in RAM and exit cleanly"
+    );
+    assert!(
+        elapsed <= Duration::from_millis(500),
+        "PIT IRQ0 guest took {elapsed:?} for 5 ticks at ~100 Hz (expected <= 500 ms; pulses={pulses}, injected={injected})"
+    );
+
+    let mut count_bytes = [0_u8; 4];
+    mem.read_at(TICK_COUNT_ADDR as usize, &mut count_bytes)
+        .expect("read guest PIT IRQ0 tick count");
+    let guest_ticks = u32::from_le_bytes(count_bytes);
+    assert!(
+        guest_ticks >= 5,
+        "expected guest PIT IRQ0 ISR count >= 5, got {guest_ticks} (pulses={pulses}, injected={injected})"
+    );
+
+    let output = sink.snapshot();
+    assert_eq!(output, b"PIT\n");
+    output
+}
+
 /// Applies the 64-bit long-mode control registers, GDT, and segment selectors used by the test.
 pub fn configure_long_mode_sregs(
     mut sregs: SpecialRegs,
@@ -1227,11 +1415,19 @@ fn format_recent_exits(ring: &VecDeque<VmExit>) -> String {
     out
 }
 
+struct BootTimerDiagnostics<'a> {
+    ioapic: &'a Arc<Mutex<Ioapic>>,
+    pit: &'a Arc<Mutex<Pit8254>>,
+    irq0_pulses_delivered: u64,
+    injected_interrupts: u64,
+}
+
 fn format_boot_failure_diagnostics<V: Vcpu>(
     vcpu: &V,
     serial_bytes: &[u8],
     recent_exits: &VecDeque<VmExit>,
     halted: bool,
+    timer: &BootTimerDiagnostics<'_>,
 ) -> String {
     let regs_line = match (vcpu.get_regs(), vcpu.get_sregs()) {
         (Ok(regs), Ok(sregs)) => format!(
@@ -1251,12 +1447,53 @@ fn format_boot_failure_diagnostics<V: Vcpu>(
         }
     };
 
+    let pin2_entry = timer
+        .ioapic
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .redirection_entry(usize::from(PIT_IRQ0_GSI_PIN));
+    let (ch0_mode, ch0_reload) = {
+        let pit_guard = timer.pit.lock().unwrap_or_else(|e| e.into_inner());
+        (pit_guard.channel_mode(0), pit_guard.channel_reload(0))
+    };
+    let timer_line = format!(
+        "ioapic_pin2_redir={} pit_ch0_mode={:?} pit_ch0_reload={:?} irq0_pulses_delivered={} injected_interrupt_count={}",
+        pin2_entry.map_or_else(|| "<none>".to_owned(), |v| format!("0x{v:016x}")),
+        ch0_mode,
+        ch0_reload,
+        timer.irq0_pulses_delivered,
+        timer.injected_interrupts,
+    );
+
     format!(
-        "--- vCPU state ---\n{regs_line}\n--- Last {} VM exits ---\n{}\n--- Serial tail (last 8 KiB) ---\n{}",
+        "--- vCPU state ---\n{regs_line}\n--- Timer & IRQ state ---\n{timer_line}\n--- Last {} VM exits ---\n{}\n--- Serial tail (last 8 KiB) ---\n{}",
         recent_exits.len(),
         format_recent_exits(recent_exits),
         format_serial_tail(serial_bytes, 8192),
     )
+}
+
+fn maybe_pulse_uart_irq4<V: VirtualMachine>(
+    vm: &mut V,
+    uart: &Arc<Mutex<Uart16550>>,
+    ioapic: &Arc<Mutex<Ioapic>>,
+    prev_uart_irq: &mut bool,
+    injected_interrupts: &AtomicU64,
+) {
+    let cur_uart_irq = uart.lock().unwrap_or_else(|e| e.into_inner()).irq_pending();
+    if !*prev_uart_irq && cur_uart_irq {
+        let msg_opt = ioapic
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .trigger_edge(4);
+        if let Some(msg) = msg_opt {
+            let hv_msg = interrupt_message_from_ioapic(msg);
+            if vm.inject_interrupt(hv_msg).is_ok() {
+                injected_interrupts.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+    *prev_uart_irq = cur_uart_irq;
 }
 
 /// Shared `M1-04` conformance runner: boots an unmodified Linux `x86-64` `bzImage` + `initramfs`
@@ -1346,43 +1583,41 @@ pub fn boot_linux_to_init<H: Hypervisor>(
         )
         .expect("register IOAPIC");
 
+    let injected_interrupts = Arc::new(AtomicU64::new(0));
+    let mut pit_timer = PitIrq0Thread::spawn(
+        Arc::clone(&pit),
+        Arc::clone(&ioapic),
+        vm.interrupt_injector(),
+        PIT_IRQ0_GSI_PIN,
+        Arc::clone(&injected_interrupts),
+    )
+    .expect("spawn pit-irq0 thread for Linux boot");
+
     let started = Instant::now();
-    let mut last_tick_at = started;
-    let mut tick_rem_ns: u128 = 0;
     let mut prev_uart_irq = false;
     let mut clean_shutdown = false;
     let mut halted = false;
     let mut recent_exits: VecDeque<VmExit> = VecDeque::with_capacity(MAX_RECENT_EXITS);
 
     while started.elapsed() < LINUX_BOOT_TIMEOUT {
-        let now = Instant::now();
-        let delta_ns = now.duration_since(last_tick_at).as_nanos();
-        last_tick_at = now;
-        tick_rem_ns += delta_ns * u128::from(PIT_FREQUENCY_HZ);
-        let pit_ticks = (tick_rem_ns / 1_000_000_000) as u64;
-        tick_rem_ns %= 1_000_000_000;
-        if pit_ticks > 0 {
-            let irq0_edges = pit
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .advance_ticks(pit_ticks);
-            if irq0_edges > 0 {
-                if let Some(msg) = ioapic
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .trigger_edge(2)
-                {
-                    let _ = vm.inject_interrupt(interrupt_message_from_ioapic(msg));
-                }
-            }
-        }
-
         let exit = match vcpu.run() {
             Ok(exit) => exit,
             Err(err) => {
                 let serial_now = sink.snapshot();
-                let diag =
-                    format_boot_failure_diagnostics(&vcpu, &serial_now, &recent_exits, halted);
+                let timer_diag = BootTimerDiagnostics {
+                    ioapic: &ioapic,
+                    pit: &pit,
+                    irq0_pulses_delivered: pit_timer.pulses_delivered(),
+                    injected_interrupts: injected_interrupts.load(Ordering::SeqCst),
+                };
+                pit_timer.stop();
+                let diag = format_boot_failure_diagnostics(
+                    &vcpu,
+                    &serial_now,
+                    &recent_exits,
+                    halted,
+                    &timer_diag,
+                );
                 panic!(
                     "Linux boot vcpu.run() failed after {:?}: {err}\n{diag}",
                     started.elapsed()
@@ -1440,17 +1675,13 @@ pub fn boot_linux_to_init<H: Hypervisor>(
                     break;
                 }
 
-                let cur_uart_irq = uart.lock().unwrap_or_else(|e| e.into_inner()).irq_pending();
-                if !prev_uart_irq && cur_uart_irq {
-                    if let Some(msg) = ioapic
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .trigger_edge(4)
-                    {
-                        let _ = vm.inject_interrupt(interrupt_message_from_ioapic(msg));
-                    }
-                }
-                prev_uart_irq = cur_uart_irq;
+                maybe_pulse_uart_irq4(
+                    &mut vm,
+                    &uart,
+                    &ioapic,
+                    &mut prev_uart_irq,
+                    &injected_interrupts,
+                );
             }
             VmExit::Pio {
                 direction: IoDirection::In,
@@ -1471,17 +1702,13 @@ pub fn boot_linux_to_init<H: Hypervisor>(
                 regs.rax = inject_pio_in_rax(regs.rax, size, value).expect("inject PIO IN");
                 vcpu.set_regs(&regs).expect("set_regs on PIO IN");
 
-                let cur_uart_irq = uart.lock().unwrap_or_else(|e| e.into_inner()).irq_pending();
-                if !prev_uart_irq && cur_uart_irq {
-                    if let Some(msg) = ioapic
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .trigger_edge(4)
-                    {
-                        let _ = vm.inject_interrupt(interrupt_message_from_ioapic(msg));
-                    }
-                }
-                prev_uart_irq = cur_uart_irq;
+                maybe_pulse_uart_irq4(
+                    &mut vm,
+                    &uart,
+                    &ioapic,
+                    &mut prev_uart_irq,
+                    &injected_interrupts,
+                );
             }
             VmExit::IoapicEoi { vector } => {
                 ioapic.lock().unwrap_or_else(|e| e.into_inner()).eoi(vector);
@@ -1495,8 +1722,20 @@ pub fn boot_linux_to_init<H: Hypervisor>(
             }
             VmExit::Unhandled { reason, detail } => {
                 let serial_now = sink.snapshot();
-                let diag =
-                    format_boot_failure_diagnostics(&vcpu, &serial_now, &recent_exits, halted);
+                let timer_diag = BootTimerDiagnostics {
+                    ioapic: &ioapic,
+                    pit: &pit,
+                    irq0_pulses_delivered: pit_timer.pulses_delivered(),
+                    injected_interrupts: injected_interrupts.load(Ordering::SeqCst),
+                };
+                pit_timer.stop();
+                let diag = format_boot_failure_diagnostics(
+                    &vcpu,
+                    &serial_now,
+                    &recent_exits,
+                    halted,
+                    &timer_diag,
+                );
                 panic!(
                     "Linux boot stopped with VmExit::Unhandled(reason={reason}, detail={detail:?}) after {:?}\n{diag}",
                     started.elapsed()
@@ -1505,16 +1744,36 @@ pub fn boot_linux_to_init<H: Hypervisor>(
         }
     }
 
+    let timer_diag = BootTimerDiagnostics {
+        ioapic: &ioapic,
+        pit: &pit,
+        irq0_pulses_delivered: pit_timer.pulses_delivered(),
+        injected_interrupts: injected_interrupts.load(Ordering::SeqCst),
+    };
+    pit_timer.stop();
+
     let serial_out = sink.snapshot();
     if !clean_shutdown {
-        let diag = format_boot_failure_diagnostics(&vcpu, &serial_out, &recent_exits, halted);
+        let diag = format_boot_failure_diagnostics(
+            &vcpu,
+            &serial_out,
+            &recent_exits,
+            halted,
+            &timer_diag,
+        );
         panic!(
             "Linux boot did not cleanly shut down or reboot within {:?}\n{diag}",
             started.elapsed()
         );
     }
     if !contains_romi_init_ok(&serial_out) {
-        let diag = format_boot_failure_diagnostics(&vcpu, &serial_out, &recent_exits, halted);
+        let diag = format_boot_failure_diagnostics(
+            &vcpu,
+            &serial_out,
+            &recent_exits,
+            halted,
+            &timer_diag,
+        );
         panic!(
             "Linux boot serial log did not contain ROMI INIT OK after {:?}\n{diag}",
             started.elapsed()

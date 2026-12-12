@@ -16,8 +16,8 @@ use crate::memory::{validate_mapping, HostMemory, MemoryPermissions, MemoryRegio
 use crate::mmio_decode::{apply_mmio_read_to_regs, decode_mmio_mov, GpReg, MmioDecodedOp};
 use crate::regs::{DescriptorTable, SegmentReg, SpecialRegs, StandardRegs};
 use crate::traits::{
-    Hypervisor as HvTrait, InterruptDeliveryMode, InterruptDestinationMode, InterruptMessage,
-    InterruptTriggerMode, IoDirection, Vcpu, VirtualMachine, VmConfig, VmExit,
+    Hypervisor as HvTrait, InterruptDeliveryMode, InterruptDestinationMode, InterruptInjector,
+    InterruptMessage, InterruptTriggerMode, IoDirection, Vcpu, VirtualMachine, VmConfig, VmExit,
 };
 
 const PAGE_SIZE: usize = 4096;
@@ -703,6 +703,45 @@ pub struct WhpVm {
     inner: Arc<Mutex<WhpPartitionInner>>,
 }
 
+#[derive(Debug, Clone)]
+struct WhpInterruptInjector {
+    inner: Arc<Mutex<WhpPartitionInner>>,
+}
+
+fn send_whp_interrupt(inner: &Mutex<WhpPartitionInner>, msg: InterruptMessage) -> HvResult<()> {
+    let (api, partition) = {
+        let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.lapic_enabled {
+            return Err(HvError::BackendFailure {
+                code: HR_E_INVALIDARG_CODE,
+                context: "inject_interrupt requires VmConfig::with_lapic()",
+            });
+        }
+        (Arc::clone(&guard.api), guard.partition)
+    };
+    if partition == NULL_PARTITION {
+        return Err(HvError::BackendFailure {
+            code: HR_ERROR_VID_PARTITION_DOES_NOT_EXIST_CODE,
+            context: "NULL partition in WHvRequestInterrupt",
+        });
+    }
+    let ctrl = WhpInterruptControl::from_message(msg);
+    let ctrl_size = u32::try_from(size_of::<WhpInterruptControl>()).unwrap_or(0);
+    // SAFETY: `partition` is configured in XApic mode, stays live while `inner` Arc is held, and
+    // `ctrl` matches `WHV_INTERRUPT_CONTROL`. Releasing `inner` lock first avoids blocking on `run_vp`.
+    let hr = unsafe { (api.request_interrupt)(partition, &ctrl, ctrl_size) };
+    if hr < 0 {
+        return Err(whp_backend_err!("WHvRequestInterrupt", hr));
+    }
+    Ok(())
+}
+
+impl InterruptInjector for WhpInterruptInjector {
+    fn inject_interrupt(&self, msg: InterruptMessage) -> HvResult<()> {
+        send_whp_interrupt(&self.inner, msg)
+    }
+}
+
 impl VirtualMachine for WhpVm {
     type Vcpu = WhpVcpu;
 
@@ -824,21 +863,13 @@ impl VirtualMachine for WhpVm {
     }
 
     fn inject_interrupt(&mut self, msg: InterruptMessage) -> HvResult<()> {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if !guard.lapic_enabled {
-            return Err(HvError::BackendFailure {
-                code: HR_E_INVALIDARG_CODE,
-                context: "inject_interrupt requires VmConfig::with_lapic()",
-            });
-        }
-        let ctrl = WhpInterruptControl::from_message(msg);
-        let ctrl_size = u32::try_from(size_of::<WhpInterruptControl>()).unwrap_or(0);
-        // SAFETY: `guard.partition` is configured in XApic mode and `ctrl` matches `WHV_INTERRUPT_CONTROL`.
-        let hr = unsafe { (guard.api.request_interrupt)(guard.partition, &ctrl, ctrl_size) };
-        if hr < 0 {
-            return Err(whp_backend_err!("WHvRequestInterrupt", hr));
-        }
-        Ok(())
+        send_whp_interrupt(&self.inner, msg)
+    }
+
+    fn interrupt_injector(&self) -> Arc<dyn InterruptInjector> {
+        Arc::new(WhpInterruptInjector {
+            inner: Arc::clone(&self.inner),
+        })
     }
 }
 
@@ -892,17 +923,25 @@ impl Vcpu for WhpVcpu {
         let ctx_size =
             u32::try_from(size_of::<Hypervisor::WHV_RUN_VP_EXIT_CONTEXT>()).unwrap_or(u32::MAX);
 
-        let hr = {
+        let (api, partition) = {
             let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            // SAFETY: `guard.partition` and vCPU `self.id` are valid and `exit_ctx` fits `ctx_size`.
-            unsafe {
-                (guard.api.run_vp)(
-                    guard.partition,
-                    self.id,
-                    ptr::from_mut(&mut exit_ctx).cast::<c_void>(),
-                    ctx_size,
-                )
-            }
+            (Arc::clone(&guard.api), guard.partition)
+        };
+        if partition == NULL_PARTITION {
+            return Err(HvError::BackendFailure {
+                code: HR_ERROR_VID_PARTITION_DOES_NOT_EXIST_CODE,
+                context: "NULL partition in WHvRunVirtualProcessor",
+            });
+        }
+        // SAFETY: `partition` and vCPU `self.id` stay open via `self.inner`, `exit_ctx` fits
+        // `ctx_size`, and dropping the partition lock beforehand prevents deadlocking async interrupts.
+        let hr = unsafe {
+            (api.run_vp)(
+                partition,
+                self.id,
+                ptr::from_mut(&mut exit_ctx).cast::<c_void>(),
+                ctx_size,
+            )
         };
         if hr < 0 {
             return Err(whp_backend_err!("WHvRunVirtualProcessor", hr));

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use crate::pio::PortIoDevice;
 use crate::pit::Pit8254;
 
-/// PC System Control Port B (`0x0061`: PIT channel 2 GATE bit 0 and OUT2 bit 5).
+/// PC System Control Port B (`0x0061`: PIT Ch2 gate bit 0, speaker bit 1, refresh bit 4, OUT2 bit 5).
 pub const SYSTEM_CONTROL_B_PORT: u16 = 0x0061;
 /// PS/2 System Control Port A (`0x0092`: A20 gate bit 1 and fast reset bit 0).
 pub const PORT92_FAST_RESET_PORT: u16 = 0x0092;
@@ -15,26 +15,14 @@ pub const PORT92_FAST_RESET_PORT: u16 = 0x0092;
 pub struct SystemControlPortB {
     pit: Arc<Mutex<Pit8254>>,
     control_bits: u8,
-    poll_step_ticks: u64,
 }
 
 impl SystemControlPortB {
-    /// Creates port `0x0061` bound to `pit` with real-time wall-clock advancement driven externally.
+    /// Creates port `0x0061` bound to `pit`, reading real-time clock state lazily via `Pit8254`.
     pub fn new(pit: Arc<Mutex<Pit8254>>) -> Self {
         Self {
             pit,
             control_bits: 0,
-            poll_step_ticks: 0,
-        }
-    }
-
-    /// Creates port `0x0061` that also advances PIT Channel 2 by `poll_step_ticks` on each read
-    /// when Gate 2 is high (useful in deterministic unit tests without wall-clock sleep).
-    pub fn with_poll_step_ticks(pit: Arc<Mutex<Pit8254>>, poll_step_ticks: u64) -> Self {
-        Self {
-            pit,
-            control_bits: 0,
-            poll_step_ticks,
         }
     }
 }
@@ -45,15 +33,13 @@ impl PortIoDevice for SystemControlPortB {
             return 0xFF;
         }
         let mut pit = self.pit.lock().unwrap_or_else(|e| e.into_inner());
-        if self.poll_step_ticks > 0 && pit.channel2_gate() {
-            let _ = pit.advance_ticks(self.poll_step_ticks);
-        }
+        let refresh_bit = if pit.refresh_bit() { 0x10_u8 } else { 0x00_u8 };
         let out2_bit = if pit.channel_out(2) == Some(true) {
             0x20_u8
         } else {
             0x00_u8
         };
-        u32::from((self.control_bits & 0x0F) | out2_bit)
+        u32::from((self.control_bits & 0x03) | refresh_bit | out2_bit)
     }
 
     fn port_write(&mut self, offset: u16, _size: u8, value: u32) {
@@ -138,10 +124,14 @@ impl PortIoDevice for Arc<Mutex<FastA20ResetPort92>> {
 mod tests {
     use super::*;
     use crate::pio::{PortIoBus, PortRange};
+    use crate::pit::{FakePitClock, PitClock, PIT_REFRESH_HALF_PERIOD_TICKS};
 
     #[test]
-    fn port61_gates_pit_channel2_and_reflects_out2_bit5() {
-        let pit = Arc::new(Mutex::new(Pit8254::new()));
+    fn port61_gates_pit_channel2_reflects_out2_bit5_and_toggles_refresh_bit4() {
+        let clock = Arc::new(FakePitClock::new(0));
+        let pit = Arc::new(Mutex::new(Pit8254::with_clock(
+            Arc::clone(&clock) as Arc<dyn PitClock>
+        )));
         let mut bus = PortIoBus::new();
         bus.register(
             PortRange::new(0x0040, 4).unwrap(),
@@ -154,16 +144,26 @@ mod tests {
         )
         .unwrap();
 
-        // Program PIT Channel 2 Mode 0 with divisor 200, then open gate via port 0x61 bit 0.
+        // Program PIT Channel 2 Mode 0 with divisor 200, then enable gate + speaker via port 0x61.
         bus.write(0x0043, 1, 0xB0);
         bus.write(0x0042, 1, 200);
         bus.write(0x0042, 1, 0);
-        bus.write(SYSTEM_CONTROL_B_PORT, 1, 0x01);
+        bus.write(SYSTEM_CONTROL_B_PORT, 1, 0x03);
 
-        assert_eq!(bus.read(SYSTEM_CONTROL_B_PORT, 1) & 0x21, 0x01);
+        // At t = 0: bit 0 (gate) = 1, bit 1 (speaker) = 1, bit 4 (refresh) = 0, bit 5 (OUT2) = 0.
+        assert_eq!(bus.read(SYSTEM_CONTROL_B_PORT, 1) & 0x33, 0x03);
 
-        let _ = pit.lock().unwrap().advance_ticks(200);
-        assert_eq!(bus.read(SYSTEM_CONTROL_B_PORT, 1) & 0x21, 0x21);
+        // After ~15 us (18 PIT ticks), bit 4 (refresh) toggles to 1 while OUT2 stays 0.
+        clock.advance_ticks(PIT_REFRESH_HALF_PERIOD_TICKS);
+        assert_eq!(bus.read(SYSTEM_CONTROL_B_PORT, 1) & 0x33, 0x13);
+
+        // After another 18 ticks, bit 4 toggles back to 0.
+        clock.advance_ticks(PIT_REFRESH_HALF_PERIOD_TICKS);
+        assert_eq!(bus.read(SYSTEM_CONTROL_B_PORT, 1) & 0x33, 0x03);
+
+        // Reach terminal count (200 total ticks -> +164 ticks) and observe bit 5 OUT2 high.
+        clock.advance_ticks(200 - 2 * PIT_REFRESH_HALF_PERIOD_TICKS);
+        assert_eq!(bus.read(SYSTEM_CONTROL_B_PORT, 1) & 0x23, 0x23);
     }
 
     #[test]

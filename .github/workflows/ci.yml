@@ -415,6 +415,39 @@ jobs:
             printf -- '- **Guest Output:** `%s`\n' "${guest_line}"
             printf -- '- **Cargo Result:** `%s`\n' "${result_line}"
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Run PIT IRQ0 async ticks guest test (no exits) on KVM (M1-04, requires ROMI_REQUIRE_HV=1)
+        if: matrix.os == 'ubuntu-24.04'
+        timeout-minutes: 2
+        env:
+          ROMI_REQUIRE_HV: "1"
+        run: |
+          set -o pipefail
+          if [ -e /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+            cargo test -p romi-hv --test interrupt_guest -- --exact pit_irq0_ticks_without_exits --test-threads=1 --nocapture 2>&1 | tee pit-guest.log
+          else
+            echo "SKIPPED: /dev/kvm does not exist or is not rw on ubuntu-24.04; M1-04 PIT IRQ0 test cannot run." | tee pit-guest.log
+            exit 1
+          fi
+          if ! grep -Fq 'running 1 test' pit-guest.log; then
+            echo "ERROR: pit-guest.log is missing 'running 1 test' — KVM PIT IRQ0 test did not run." >&2
+            exit 1
+          fi
+          if ! grep -Fq 'test result: ok. 1 passed' pit-guest.log; then
+            echo "ERROR: pit-guest.log is missing 'test result: ok. 1 passed' — KVM PIT IRQ0 test did not pass." >&2
+            exit 1
+          fi
+          if ! grep -Fq 'GUEST OUTPUT: "PIT\n"' pit-guest.log; then
+            echo "ERROR: pit-guest.log is missing 'GUEST OUTPUT: \"PIT\\n\"' — KVM PIT IRQ0 output evidence is absent." >&2
+            exit 1
+          fi
+          guest_line=$(grep -F 'GUEST OUTPUT: "PIT\n"' pit-guest.log | head -n 1)
+          result_line=$(grep -F 'test result: ok. 1 passed' pit-guest.log | tail -n 1)
+          {
+            printf '### M1-04 PIT IRQ0 no-exit evidence (%s)\n' "${{ matrix.os }}"
+            printf -- '- **OS:** `%s`\n' "${{ matrix.os }}"
+            printf -- '- **Guest Output:** `%s`\n' "${guest_line}"
+            printf -- '- **Cargo Result:** `%s`\n' "${result_line}"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Run M1-04 Linux kernel boot test on KVM (requires ROMI_REQUIRE_HV=1)
         if: matrix.os == 'ubuntu-24.04'
         env:
@@ -801,6 +834,57 @@ jobs:
           }
           @(
             "### M1-03 LAPIC timer evidence (${{ matrix.os }})"
+            "- **OS:** ``${{ matrix.os }}``"
+            "- **Hypervisor Diagnostic:**"
+            ($diagLines | ForEach-Object { "  - ``$_``" })
+            "- **Guest Output:** ``$guestText``"
+            "- **Cargo Result:** ``$resultText``"
+          ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+      - name: Run PIT IRQ0 async ticks guest test (no exits) on WHP (M1-04, requires ROMI_REQUIRE_HV=1)
+        if: matrix.os == 'windows-2025'
+        timeout-minutes: 2
+        shell: pwsh
+        env:
+          ROMI_REQUIRE_HV: "1"
+        run: |
+          $ErrorActionPreference = 'Continue'
+          cargo test -p romi-hv --test interrupt_guest -- --exact pit_irq0_ticks_without_exits --test-threads=1 --nocapture 2>&1 |
+            ForEach-Object {
+              if ($_ -is [System.Management.Automation.ErrorRecord]) {
+                $_.ToString()
+              } else {
+                $_
+              }
+            } |
+            Tee-Object -FilePath pit-guest.log
+          $testExit = $LASTEXITCODE
+          if ($testExit -ne 0) {
+            Write-Error "ERROR: cargo test for interrupt_guest (PIT IRQ0 async ticks) failed with exit code $testExit."
+            exit $testExit
+          }
+          if (-not (Select-String -Path pit-guest.log -Pattern 'running 1 test' -SimpleMatch -CaseSensitive -Quiet)) {
+            Write-Error "ERROR: pit-guest.log is missing 'running 1 test' — WHP PIT IRQ0 test did not run."
+            exit 1
+          }
+          $resultMatch = Select-String -Path pit-guest.log -Pattern 'test result: ok. 1 passed' -SimpleMatch -CaseSensitive | Select-Object -Last 1
+          if (-not $resultMatch) {
+            Write-Error "ERROR: pit-guest.log is missing 'test result: ok. 1 passed' — WHP PIT IRQ0 test did not pass."
+            exit 1
+          }
+          $guestMatch = Select-String -Path pit-guest.log -Pattern 'GUEST OUTPUT: "PIT\n"' -SimpleMatch -CaseSensitive | Select-Object -First 1
+          if (-not $guestMatch) {
+            Write-Error 'ERROR: pit-guest.log is missing ''GUEST OUTPUT: "PIT\n"'' — WHP PIT IRQ0 output evidence is absent.'
+            exit 1
+          }
+          $guestText = $guestMatch.Line.Trim()
+          $resultText = $resultMatch.Line.Trim()
+          $diagLines = if (Test-Path whp-diag.txt) {
+            @(Get-Content -Path whp-diag.txt)
+          } else {
+            @('WHvGetCapability(WHvCapabilityCodeHypervisorPresent) diagnostic output unavailable')
+          }
+          @(
+            "### M1-04 PIT IRQ0 no-exit evidence (${{ matrix.os }})"
             "- **OS:** ``${{ matrix.os }}``"
             "- **Hypervisor Diagnostic:**"
             ($diagLines | ForEach-Object { "  - ``$_``" })

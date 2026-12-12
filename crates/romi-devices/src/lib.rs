@@ -26,7 +26,10 @@ pub use pic::{
     PIC2_BASE_PORT, PIC_PORT_LEN,
 };
 pub use pio::{PortIoBus, PortIoDevice, PortIoError, PortRange};
-pub use pit::{Pit8254, PitAccessMode, PitMode, PIT_BASE_PORT, PIT_FREQUENCY_HZ, PIT_PORT_LEN};
+pub use pit::{
+    FakePitClock, InstantPitClock, Pit8254, PitAccessMode, PitClock, PitMode, PIT_BASE_PORT,
+    PIT_FREQUENCY_HZ, PIT_PORT_LEN, PIT_REFRESH_HALF_PERIOD_TICKS,
+};
 pub use sysctrl::{
     FastA20ResetPort92, SystemControlPortB, PORT92_FAST_RESET_PORT, SYSTEM_CONTROL_B_PORT,
 };
