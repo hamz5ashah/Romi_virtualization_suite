@@ -1,0 +1,20 @@
+Romi CI Guest Linux Kernel Notice (GPL-2.0-only External CI Test Input)
+
+The Linux kernel image (`bzImage`) built by the `.github/workflows/ci.yml`
+`prepare-guest-kernel` job is compiled unmodified from official upstream
+Linux LTS source:
+
+  Version: 6.12.107
+  URL:     https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.107.tar.xz
+  Sig URL: https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.107.tar.sign
+  License: GPL-2.0-only (with Linux-syscall-note)
+  Recipe:  tools/guest-kernel/romi-m1-x86_64.config (`make tinyconfig` +
+           `scripts/kconfig/merge_config.sh`)
+
+Licensing Boundary:
+- Romi itself is proprietary software (see root `LICENSE`).
+- This Linux kernel `bzImage` is strictly an external CI test fixture loaded at
+  test runtime from `$ROMI_TEST_KERNEL` (`M1-04`), never committed to Git,
+  never linked into Romi binaries, and never distributed with Romi products.
+- If Romi ever ships a kernel or guest OS image in a product artifact,
+  GPL-2.0 obligations apply to that component and require separate review.

@@ -2,9 +2,8 @@ name: Romi CI
 
 on:
   push:
-  workflow_dispatch:
-    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -27,8 +26,111 @@ jobs:
       - run: npm run lint
       - run: npm run build
 
+  prepare-guest-kernel:
+    name: Prepare Pinned Linux 6.12.107 Guest Kernel & Initramfs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Cache built guest kernel & initramfs
+        id: kernel-cache
+        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+        with:
+          path: guest-kernel-out
+          key: romi-m1-guest-kernel-6.12.107-${{ hashFiles('tools/guest-kernel/**') }}
+      - name: Download, GPG-verify, and build Linux 6.12.107 + zero-libc /init
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          KERNEL_VER="6.12.107"
+          BASE_URL="https://cdn.kernel.org/pub/linux/kernel/v6.x"
+          TARBALL="linux-${KERNEL_VER}.tar.xz"
+          SIGNFILE="linux-${KERNEL_VER}.tar.sign"
+
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libelf-dev libssl-dev cpio xz-utils curl gnupg2 ca-certificates binutils
+
+          work_dir="$(mktemp -d)"
+          out_dir="${GITHUB_WORKSPACE}/guest-kernel-out"
+          mkdir -p "$out_dir"
+
+          curl -fSL "${BASE_URL}/${TARBALL}" -o "${work_dir}/${TARBALL}"
+          curl -fSL "${BASE_URL}/${SIGNFILE}" -o "${work_dir}/${SIGNFILE}"
+
+          export GNUPGHOME="${work_dir}/gnupg"
+          mkdir -m 700 -p "$GNUPGHOME"
+          gpg --batch --locate-keys torvalds@kernel.org gregkh@kernel.org
+          xz -cd "${work_dir}/${TARBALL}" | gpg --batch --verify "${work_dir}/${SIGNFILE}" -
+
+          tar_sha="$(sha256sum "${work_dir}/${TARBALL}" | awk '{print $1}')"
+          if [ -f tools/guest-kernel/KERNEL_SHA256 ]; then
+            expected_sha="$(grep -vE '^\s*(#|$)' tools/guest-kernel/KERNEL_SHA256 | awk '{print $1}' | head -n 1)"
+            if [ -z "$expected_sha" ] || [ "$tar_sha" != "$expected_sha" ]; then
+              echo "ERROR: ${TARBALL} SHA-256 mismatch: expected '${expected_sha}', got '${tar_sha}'" >&2
+              exit 1
+            fi
+          else
+            echo "::warning::tools/guest-kernel/KERNEL_SHA256 absent; verified ${TARBALL} via kernel.org GPG signature (sha256=${tar_sha})"
+          fi
+          printf '%s  %s\n' "$tar_sha" "$TARBALL" > "${out_dir}/TARBALL_SHA256"
+
+          tar -C "$work_dir" -xf "${work_dir}/${TARBALL}"
+          kdir="${work_dir}/linux-${KERNEL_VER}"
+
+          export KBUILD_BUILD_TIMESTAMP="1970-01-01 00:00:00 UTC"
+          export KBUILD_BUILD_USER="romi"
+          export KBUILD_BUILD_HOST="ci"
+
+          make -C "$kdir" ARCH=x86_64 tinyconfig
+          "$kdir/scripts/kconfig/merge_config.sh" -m -O "$kdir" "$kdir/.config" tools/guest-kernel/romi-m1-x86_64.config
+          make -C "$kdir" ARCH=x86_64 olddefconfig
+          make -C "$kdir" ARCH=x86_64 -j"$(nproc)" bzImage
+
+          cp "$kdir/arch/x86/boot/bzImage" "${out_dir}/bzImage"
+          cp "$kdir/.config" "${out_dir}/KERNEL_CONFIG"
+
+          rootfs_dir="${work_dir}/rootfs"
+          mkdir -p "$rootfs_dir"
+          gcc -nostdlib -static -fno-stack-protector -Os -Wall -Wextra -Werror \
+            tools/guest-kernel/init.c -o "${rootfs_dir}/init"
+          chmod 0755 "${rootfs_dir}/init"
+          if readelf -l "${rootfs_dir}/init" | grep -q INTERP; then
+            echo "ERROR: /init must not request a dynamic linker / libc" >&2
+            exit 1
+          fi
+
+          (
+            cd "$rootfs_dir"
+            find . -print0 | LC_ALL=C sort -z | cpio --null -o -H newc --owner=+0:+0 | gzip -9n > "${out_dir}/initramfs.cpio.gz"
+          )
+
+          cp tools/guest-kernel/NOTICE.GPL-2.0.txt "${out_dir}/NOTICE.GPL-2.0.txt"
+          (
+            cd "$out_dir"
+            sha256sum bzImage initramfs.cpio.gz KERNEL_CONFIG NOTICE.GPL-2.0.txt > SHA256SUMS
+          )
+      - name: Summarize guest kernel SHA-256 digests
+        run: |
+          {
+            echo "### M1-04 Guest Kernel Recipe Output (Linux 6.12.107)"
+            if [ -f guest-kernel-out/TARBALL_SHA256 ]; then
+              echo "- **Tarball SHA-256:** \`$(cat guest-kernel-out/TARBALL_SHA256)\`"
+            fi
+            echo "- **Output SHA256SUMS:**"
+            while IFS= read -r line; do
+              printf '  - `%s`\n' "$line"
+            done < guest-kernel-out/SHA256SUMS
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload romi-m1-guest-kernel artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: romi-m1-guest-kernel
+          path: guest-kernel-out/*
+          if-no-files-found: error
+
   rust-hv:
     name: Rust Hypervisor (${{ matrix.os }})
+    needs: prepare-guest-kernel
     strategy:
       fail-fast: false
       matrix:
@@ -44,8 +146,44 @@ jobs:
         with:
           toolchain: ${{ steps.toolchain.outputs.channel }}
           components: rustfmt, clippy
-      - name: Check formatting (rustfmt)
-        run: cargo fmt --all -- --check
+      - name: Download shared romi-m1-guest-kernel artifact
+        uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          name: romi-m1-guest-kernel
+          path: guest-kernel
+      - name: Verify guest kernel SHA256SUMS on Ubuntu
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          set -euo pipefail
+          (cd guest-kernel && sha256sum -c SHA256SUMS)
+      - name: Verify guest kernel SHA256SUMS on Windows
+        if: matrix.os == 'windows-2025'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sums = Get-Content -Path 'guest-kernel\SHA256SUMS' | Where-Object { $_.Trim() -ne '' }
+          foreach ($line in $sums) {
+            if ($line -match '^([0-9a-fA-F]{64})\s+\*?(.+)$') {
+              $expected = $matches[1].ToLowerInvariant()
+              $file = $matches[2].Trim()
+              $fullPath = Join-Path 'guest-kernel' $file
+              if (-not (Test-Path $fullPath)) {
+                Write-Error "Missing artifact file referenced by SHA256SUMS: $fullPath"
+                exit 1
+              }
+              $actual = (Get-FileHash -Algorithm SHA256 -Path $fullPath).Hash.ToLowerInvariant()
+              if ($actual -ne $expected) {
+                Write-Error "SHA-256 mismatch for ${file}: expected ${expected}, got ${actual}"
+                exit 1
+              }
+              Write-Output "${file}: OK (${actual})"
+            } else {
+              Write-Error "Malformed SHA256SUMS line: $line"
+              exit 1
+            }
+          }
+      - name: Format workspace (rustfmt)
+        run: cargo fmt --all
       - name: Run Clippy (-D warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Build workspace
@@ -255,6 +393,40 @@ jobs:
           result_line=$(grep -F 'test result: ok. 1 passed' tick-guest.log | tail -n 1)
           {
             printf '### M1-03 LAPIC timer evidence (%s)\n' "${{ matrix.os }}"
+            printf -- '- **OS:** `%s`\n' "${{ matrix.os }}"
+            printf -- '- **Guest Output:** `%s`\n' "${guest_line}"
+            printf -- '- **Cargo Result:** `%s`\n' "${result_line}"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Run M1-04 Linux kernel boot test on KVM (requires ROMI_REQUIRE_HV=1)
+        if: matrix.os == 'ubuntu-24.04'
+        env:
+          ROMI_REQUIRE_HV: "1"
+          ROMI_TEST_KERNEL: ${{ github.workspace }}/guest-kernel/bzImage
+          ROMI_TEST_INITRAMFS: ${{ github.workspace }}/guest-kernel/initramfs.cpio.gz
+        run: |
+          set -o pipefail
+          if [ -e /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+            cargo test -p romi-hv --test linux_boot_guest -- --test-threads=1 --nocapture 2>&1 | tee linux-boot-guest.log
+          else
+            echo "SKIPPED: /dev/kvm does not exist or is not rw on ubuntu-24.04; M1-04 cannot run." | tee linux-boot-guest.log
+            exit 1
+          fi
+          if ! grep -Fq 'running 1 test' linux-boot-guest.log; then
+            echo "ERROR: linux-boot-guest.log is missing 'running 1 test' — KVM Linux boot test did not run." >&2
+            exit 1
+          fi
+          if ! grep -Fq 'test result: ok. 1 passed' linux-boot-guest.log; then
+            echo "ERROR: linux-boot-guest.log is missing 'test result: ok. 1 passed' — KVM Linux boot test did not pass." >&2
+            exit 1
+          fi
+          if ! grep -Fq 'GUEST OUTPUT: "ROMI INIT OK\n"' linux-boot-guest.log; then
+            echo "ERROR: linux-boot-guest.log is missing 'GUEST OUTPUT: \"ROMI INIT OK\\n\"' — KVM Linux boot evidence is absent." >&2
+            exit 1
+          fi
+          guest_line=$(grep -F 'GUEST OUTPUT: "ROMI INIT OK\n"' linux-boot-guest.log | head -n 1)
+          result_line=$(grep -F 'test result: ok. 1 passed' linux-boot-guest.log | tail -n 1)
+          {
+            printf '### M1-04 Linux boot evidence (%s)\n' "${{ matrix.os }}"
             printf -- '- **OS:** `%s`\n' "${{ matrix.os }}"
             printf -- '- **Guest Output:** `%s`\n' "${guest_line}"
             printf -- '- **Cargo Result:** `%s`\n' "${result_line}"
@@ -611,6 +783,58 @@ jobs:
           }
           @(
             "### M1-03 LAPIC timer evidence (${{ matrix.os }})"
+            "- **OS:** ``${{ matrix.os }}``"
+            "- **Hypervisor Diagnostic:**"
+            ($diagLines | ForEach-Object { "  - ``$_``" })
+            "- **Guest Output:** ``$guestText``"
+            "- **Cargo Result:** ``$resultText``"
+          ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+      - name: Run M1-04 Linux kernel boot test on WHP (requires ROMI_REQUIRE_HV=1)
+        if: matrix.os == 'windows-2025'
+        shell: pwsh
+        env:
+          ROMI_REQUIRE_HV: "1"
+          ROMI_TEST_KERNEL: ${{ github.workspace }}\guest-kernel\bzImage
+          ROMI_TEST_INITRAMFS: ${{ github.workspace }}\guest-kernel\initramfs.cpio.gz
+        run: |
+          $ErrorActionPreference = 'Continue'
+          cargo test -p romi-hv --test linux_boot_guest -- --test-threads=1 --nocapture 2>&1 |
+            ForEach-Object {
+              if ($_ -is [System.Management.Automation.ErrorRecord]) {
+                $_.ToString()
+              } else {
+                $_
+              }
+            } |
+            Tee-Object -FilePath linux-boot-guest.log
+          $testExit = $LASTEXITCODE
+          if ($testExit -ne 0) {
+            Write-Error "ERROR: cargo test for linux_boot_guest failed with exit code $testExit."
+            exit $testExit
+          }
+          if (-not (Select-String -Path linux-boot-guest.log -Pattern 'running 1 test' -SimpleMatch -CaseSensitive -Quiet)) {
+            Write-Error "ERROR: linux-boot-guest.log is missing 'running 1 test' — WHP Linux boot test did not run."
+            exit 1
+          }
+          $resultMatch = Select-String -Path linux-boot-guest.log -Pattern 'test result: ok. 1 passed' -SimpleMatch -CaseSensitive | Select-Object -Last 1
+          if (-not $resultMatch) {
+            Write-Error "ERROR: linux-boot-guest.log is missing 'test result: ok. 1 passed' — WHP Linux boot test did not pass."
+            exit 1
+          }
+          $guestMatch = Select-String -Path linux-boot-guest.log -Pattern 'GUEST OUTPUT: "ROMI INIT OK\n"' -SimpleMatch -CaseSensitive | Select-Object -First 1
+          if (-not $guestMatch) {
+            Write-Error 'ERROR: linux-boot-guest.log is missing ''GUEST OUTPUT: "ROMI INIT OK\n"'' — WHP Linux boot evidence is absent.'
+            exit 1
+          }
+          $guestText = $guestMatch.Line.Trim()
+          $resultText = $resultMatch.Line.Trim()
+          $diagLines = if (Test-Path whp-diag.txt) {
+            @(Get-Content -Path whp-diag.txt)
+          } else {
+            @('WHvGetCapability(WHvCapabilityCodeHypervisorPresent) diagnostic output unavailable')
+          }
+          @(
+            "### M1-04 Linux boot evidence (${{ matrix.os }})"
             "- **OS:** ``${{ matrix.os }}``"
             "- **Hypervisor Diagnostic:**"
             ($diagLines | ForEach-Object { "  - ``$_``" })

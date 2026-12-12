@@ -133,6 +133,30 @@ struct KvmCpuid2Buffer {
     entries: [KvmCpuidEntry2; MAX_CPUID_ENTRIES],
 }
 
+fn patch_cpuid_for_vcpu(base: &KvmCpuid2Buffer, vcpu_id: u32) -> KvmCpuid2Buffer {
+    let mut patched = base.clone();
+    let count = usize::try_from(patched.header.nent)
+        .unwrap_or(0)
+        .min(MAX_CPUID_ENTRIES);
+    for entry in &mut patched.entries[..count] {
+        match entry.function {
+            0x0000_0001 => {
+                // Set Initial APIC ID (EBX[31:24]) and logical processor count >= 1 (EBX[23:16]).
+                let max_logical = ((entry.ebx >> 16) & 0xFF).max(1);
+                entry.ebx = (entry.ebx & 0x0000_FFFF)
+                    | (max_logical << 16)
+                    | ((vcpu_id & 0xFF) << 24);
+            }
+            0x0000_000B | 0x0000_001F => {
+                // Extended topology x2APIC ID in EDX matches vCPU ID.
+                entry.edx = vcpu_id;
+            }
+            _ => {}
+        }
+    }
+    patched
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 struct KvmRegs {
@@ -820,9 +844,10 @@ impl VirtualMachine for KvmVm {
         };
 
         if let Some(ref cpuid) = guard.supported_cpuid {
-            let cpuid_ptr: *const KvmCpuid2Buffer = &**cpuid;
+            let vcpu_cpuid = patch_cpuid_for_vcpu(cpuid, id);
+            let cpuid_ptr: *const KvmCpuid2Buffer = &vcpu_cpuid;
             // SAFETY: `vcpu_fd` is open before first `KVM_RUN`, and `cpuid_ptr` holds `nent`
-            // entries returned by `KVM_GET_SUPPORTED_CPUID`.
+            // entries cloned from `KVM_GET_SUPPORTED_CPUID` with per-vCPU APIC IDs patched.
             let cpuid_rc = unsafe { ioctl(vcpu_fd.raw(), KVM_SET_CPUID2, cpuid_ptr) };
             if cpuid_rc < 0 {
                 return Err(kvm_backend_err!("KVM_SET_CPUID2"));
@@ -1281,5 +1306,35 @@ mod tests {
         );
         assert!(format!("{eacces}").contains("0x0000000D"));
         assert!(format!("{eacces:?}").contains("0x0000000D"));
+    }
+
+    #[test]
+    fn cpuid_patching_sets_per_vcpu_apic_id_and_topology_edx() {
+        let mut base = KvmCpuid2Buffer {
+            header: KvmCpuidHeader { nent: 3, padding: 0 },
+            entries: [KvmCpuidEntry2::default(); MAX_CPUID_ENTRIES],
+        };
+        base.entries[0] = KvmCpuidEntry2 {
+            function: 0x0000_0001,
+            ebx: 0x0000_0800,
+            ..KvmCpuidEntry2::default()
+        };
+        base.entries[1] = KvmCpuidEntry2 {
+            function: 0x0000_000B,
+            edx: 99,
+            ..KvmCpuidEntry2::default()
+        };
+        base.entries[2] = KvmCpuidEntry2 {
+            function: 0x0000_001F,
+            edx: 99,
+            ..KvmCpuidEntry2::default()
+        };
+
+        let patched = patch_cpuid_for_vcpu(&base, 3);
+        assert_eq!(patched.entries[0].ebx >> 24, 3);
+        assert_eq!((patched.entries[0].ebx >> 16) & 0xFF, 1);
+        assert_eq!(patched.entries[0].ebx & 0xFFFF, 0x0800);
+        assert_eq!(patched.entries[1].edx, 3);
+        assert_eq!(patched.entries[2].edx, 3);
     }
 }

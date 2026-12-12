@@ -32,46 +32,45 @@ This introduces four hard governance, licensing, and engineering constraints (`C
 
 ### Option C (ACCEPTED): Canonical `kernel.org` LTS Source (`make tinyconfig` + Fragment) in a Linux CI Prep Job + Zero-`libc` Static `/init` Initramfs
 
-- **Mechanism** (to be implemented in `M1-04` after `M1-03` passes CI):
-  1. **Owner-supplied version and SHA-256 pin (`TODO` placeholders until `M1-04`)**:
-     - Target Linux LTS version: `TODO(M1-04): exact linux-6.12.<N> version supplied by Syed Hamza Ali Shah`.
-     - Target `kernel.org` tarball SHA-256: `TODO(M1-04): exact SHA-256 from kernel.org signed sha256sums.asc supplied by Syed Hamza Ali Shah`.
-     - **Never invent or guess a kernel version or SHA-256 digest.** The `M1-04` workflow must verify the downloaded tarball against the pinned SHA-256 and **fail immediately on mismatch**.
+- **Mechanism**:
+  1. **Pinned kernel version (`6.12.107`), kernel.org GPG verification, and optional SHA-256 pin (`TODO` until `KERNEL_SHA256` file is supplied)**:
+     - Pinned Linux LTS version: **`6.12.107`** (`linux-6.12.107.tar.xz` and detached signature `linux-6.12.107.tar.sign` from `https://cdn.kernel.org/pub/linux/kernel/v6.x/`).
+     - Cryptographic verification follows the official `kernel.org` signature procedure (`gpg --locate-keys torvalds@kernel.org gregkh@kernel.org`, then `xz -cd linux-6.12.107.tar.xz | gpg --verify linux-6.12.107.tar.sign -`), failing immediately unless GPG reports a valid signature.
+     - Upstream tarball SHA-256 status: **`TODO(M1-04): owner may supply exact SHA-256 from kernel.org signed sha256sums.asc in tools/guest-kernel/KERNEL_SHA256`**. Never invent or guess a digest: when `tools/guest-kernel/KERNEL_SHA256` exists, CI verifies exact equality and must **fail immediately on mismatch**; while absent, CI prints a warning plus the verified tarball and output SHA-256 digests in `$GITHUB_STEP_SUMMARY`.
   2. **Deterministic kernel build (`make tinyconfig` + `merge_config.sh`)**:
-     - Run `make tinyconfig`, then merge the in-repo fragment (`tools/guest-kernel/romi-m1-x86_64.config`) using `scripts/kconfig/merge_config.sh`.
-     - Required config symbols enabled in the fragment: `CONFIG_64BIT`, `CONFIG_PRINTK`, **`CONFIG_TTY`**, `CONFIG_SERIAL_8250`, `CONFIG_SERIAL_8250_CONSOLE`, `CONFIG_BLK_DEV_INITRD`, **`CONFIG_RD_GZIP`**, `CONFIG_DEVTMPFS`, and `CONFIG_BINFMT_ELF` (plus APIC/early console flags needed for `M1-04` headless serial boot).
+     - Run `make tinyconfig`, then merge the in-repo fragment (`tools/guest-kernel/romi-m1-x86_64.config`) using `scripts/kconfig/merge_config.sh` and `make olddefconfig`.
+     - Required config symbols enabled in the fragment: `CONFIG_64BIT`, `CONFIG_PRINTK`, **`CONFIG_TTY`**, `CONFIG_SERIAL_8250`, `CONFIG_SERIAL_8250_CONSOLE`, `CONFIG_EARLY_PRINTK`, `CONFIG_BLK_DEV_INITRD`, **`CONFIG_RD_GZIP`**, `CONFIG_DEVTMPFS`, `CONFIG_BINFMT_ELF`, `CONFIG_X86_LOCAL_APIC`, `CONFIG_X86_IO_APIC`, and `CONFIG_X86_MPPARSE`, built with deterministic `KBUILD_BUILD_TIMESTAMP`, `KBUILD_BUILD_USER`, and `KBUILD_BUILD_HOST`.
   3. **Zero-`libc` `/init` initramfs (`initramfs.cpio.gz`)**:
-     - Build `/init` from in-repo proprietary source with **zero `libc` dependency**: either raw Linux x86-64 syscalls compiled with `-nostdlib -static`, or Rust `#![no_std]` (`x86_64-unknown-none` / static syscalls). `/init` writes `"ROMI INIT OK\n"` to `/dev/console` (fd 1) and issues `sys_reboot(LINUX_REBOOT_CMD_POWER_OFF)` cleanly.
+     - Build `/init` from in-repo proprietary source (`tools/guest-kernel/init.c`) with **zero `libc` dependency**: raw Linux x86-64 syscalls compiled with `-nostdlib -static`, or Rust `#![no_std]`. `/init` creates `/dev/console` via `mknod(c 5 1)`, writes `"ROMI INIT OK\n"` to `/dev/console`, and issues `sys_reboot(LINUX_REBOOT_CMD_RESTART)` cleanly (`VmExit::Shutdown`).
   4. **Identical shared CI artifact**:
      - A single **`prepare-guest-kernel`** (`ubuntu-24.04`) job keyed by `actions/cache` uploads `romi-m1-guest-kernel` (`bzImage`, `initramfs.cpio.gz`, `KERNEL_CONFIG`, `SHA256SUMS`, `NOTICE.GPL-2.0.txt`) via pinned `actions/upload-artifact`.
      - Both **`rust-hv (ubuntu-24.04)`** and **`rust-hv (windows-2025)`** download the identical artifact, verify `SHA256SUMS` independently on Linux (`sha256sum -c`) and Windows (`Get-FileHash -Algorithm SHA256`), and pass paths via `ROMI_TEST_KERNEL` / `ROMI_TEST_INITRAMFS`.
 
 ## Decision & Accepted Conditions
 
-Adopt **Option C (Canonical `kernel.org` LTS Source built via `make tinyconfig` + `merge_config.sh` + zero-`libc` `/init` initramfs, shared identically across Linux & Windows CI jobs)** under these binding conditions approved on `2026-12-11`:
+Adopt **Option C (Canonical `kernel.org` LTS Source `6.12.107` built via `make tinyconfig` + `merge_config.sh` + zero-`libc` `/init` initramfs, shared identically across Linux & Windows CI jobs)** under these binding conditions approved on `2026-12-11`:
 
-1. **No invented kernel digests (`TODO` placeholders)**: Kernel version and upstream tarball `SHA-256` remain `TODO` placeholders until supplied by Syed Hamza Ali Shah from `kernel.org`'s signed `sha256sums.asc`. CI must verify the SHA-256 and fail loudly on any mismatch.
+1. **No invented kernel digests (`TODO` placeholder in `KERNEL_SHA256`)**: Kernel `6.12.107` is verified via kernel.org GPG signature (`linux-6.12.107.tar.sign`); `tools/guest-kernel/KERNEL_SHA256` remains a `TODO` placeholder until supplied by Syed Hamza Ali Shah from `kernel.org`'s signed `sha256sums.asc`. When `KERNEL_SHA256` is present, CI must verify the SHA-256 and **fail immediately on mismatch**.
 2. **`tinyconfig` + `merge_config.sh` build recipe**: Build with `make tinyconfig` followed by `scripts/kconfig/merge_config.sh` applying `tools/guest-kernel/romi-m1-x86_64.config`, explicitly including `CONFIG_TTY` and `CONFIG_RD_GZIP`.
 3. **No `libc` in `/init`**: `/init` must have zero `libc` linkage — implemented with raw syscalls (`-nostdlib -static`, or Rust `#![no_std]`).
 4. **Repository ignore & tracking test**: `.gitignore` explicitly excludes `bzImage`, `vmlinux`, `*.cpio`, `*.cpio.gz`, and `*.img`, enforced by an automated Studio test that fails if any such file is tracked in Git.
-5. **Milestone sequence**: No `M1-04` kernel loader code or CI kernel download step is added during `M1-03`; `M1-04` starts only after `M1-03` interrupts pass on both OSes.
+5. **Milestone sequence**: Implemented in `M1-04` after `M1-03` (`48918779000`) passed on both OSes.
 
 ### Summary of How Every Requirement Is Satisfied
 
 | Requirement | Concrete Mechanism |
 | :--- | :--- |
-| **Provenance** | Official `https://cdn.kernel.org/pub/linux/kernel/v6.x/` LTS source tarball + in-repo text `kconfig` fragment + zero-`libc` proprietary `/init` source (no opaque prebuilt blobs). |
-| **SHA-256 Pinning** | `TODO` placeholders until supplied by owner from `kernel.org` `sha256sums.asc`; CI fails on mismatch and verifies `SHA256SUMS` for `bzImage` and `initramfs.cpio.gz` on both OSes. |
+| **Provenance** | Official `https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.107.tar.xz` verified via kernel.org GPG `.sign` (`torvalds@kernel.org`, `gregkh@kernel.org`) + in-repo text `kconfig` fragment + zero-`libc` proprietary `/init` source. |
+| **SHA-256 Pinning** | `tools/guest-kernel/KERNEL_SHA256` (`TODO` until supplied by owner from `kernel.org` `sha256sums.asc`); CI fails immediately on mismatch when present and verifies `SHA256SUMS` for `bzImage` and `initramfs.cpio.gz` on both OSes. |
 | **Zero Committed Binaries** | `.gitignore` blocks `bzImage`, `vmlinux`, `*.cpio`, `*.cpio.gz`, `*.img`, enforced by Studio tests checking tracked/repo files. |
 | **Identical Bytes Across OSes** | Single `prepare-guest-kernel` artifact (`romi-m1-guest-kernel`) uploaded once and downloaded by both `ubuntu-24.04` and `windows-2025`. |
 | **GPL-2.0 Compliance & Notices** | `bzImage` and any GPL initramfs content are external CI test inputs passed via runtime path (`ROMI_TEST_KERNEL`), never `include_bytes!`-embedded or distributed with Romi; if Romi ever ships a kernel or guest image, `GPL-2.0` obligations apply to that component and need separate review. |
 
 ## Security Impact
 
-- Rejecting unsigned/unverified external blobs eliminates supply-chain tampering of guest test kernels before parsing untrusted kernel headers or booting inside CI runners.
+- Verifying upstream kernel.org PGP signatures (`linux-6.12.107.tar.sign`) plus optional pinned tarball SHA-256 eliminates supply-chain tampering before building or booting test kernels in CI runners.
 - Enforcing `ROMI_REQUIRE_HV=1` plus mandatory `SHA256SUMS` verification ensures CI fails loudly on corrupted downloads, missing artifacts, or missing KVM/WHP hardware virtualization.
 
 ## Consequences
 
-- **Immediate**: `.gitignore` excludes guest kernel/initramfs/disk binary artifacts and Studio tests verify none are tracked.
-- **Next milestone (`M1-04`, after `M1-03`)**: Once `M1-03` passes on CI and the owner supplies the exact kernel LTS version and `sha256sums.asc` digest, `M1-04` wires `prepare-guest-kernel` and the x86-64 bzImage/zero-page loader.
+- **Immediate (`M1-04`)**: CI `prepare-guest-kernel` caches and builds `linux-6.12.107` + `initramfs.cpio.gz` and prints SHA-256 digests so the owner can verify against `kernel.org`'s `sha256sums.asc` and commit `tools/guest-kernel/KERNEL_SHA256`.

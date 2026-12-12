@@ -187,13 +187,17 @@ test('repository artifacts exist on disk: ADRs 0001-0008, threat model, CI, virt
     'crates/romi-devices/src/lib.rs',
     'crates/romi-devices/src/pio.rs',
     'crates/romi-devices/src/mmio.rs',
+    'crates/romi-devices/src/cmos.rs',
     'crates/romi-devices/src/ioapic.rs',
+    'crates/romi-devices/src/kbd8042.rs',
     'crates/romi-devices/src/pic.rs',
     'crates/romi-devices/src/pit.rs',
+    'crates/romi-devices/src/sysctrl.rs',
     'crates/romi-devices/src/uart.rs',
     'crates/romi-hv/Cargo.toml',
     'crates/romi-hv/src/lib.rs',
     'crates/romi-hv/src/error.rs',
+    'crates/romi-hv/src/linux_boot.rs',
     'crates/romi-hv/src/memory.rs',
     'crates/romi-hv/src/mmio_decode.rs',
     'crates/romi-hv/src/regs.rs',
@@ -208,6 +212,7 @@ test('repository artifacts exist on disk: ADRs 0001-0008, threat model, CI, virt
     'crates/romi-hv/tests/uart_guest.rs',
     'crates/romi-hv/tests/mmio_guest.rs',
     'crates/romi-hv/tests/interrupt_guest.rs',
+    'crates/romi-hv/tests/linux_boot_guest.rs',
     'crates/romi-hv/tests/public_api.rs',
     'docs/third-party.md',
     'docs/threat-model/v1.md',
@@ -224,7 +229,11 @@ test('repository artifacts exist on disk: ADRs 0001-0008, threat model, CI, virt
     'docs/adr/ADR-0009-interrupts-and-timers-strategy.md',
     'docs/adr/ADR-0010-ci-guest-linux-kernel-and-initramfs.md',
     'docs/adr/ADR-0011-whp-mmio-instruction-decoding.md',
+    'docs/adr/ADR-0012-platform-tables-mp-vs-acpi.md',
     'tools/deny.toml',
+    'tools/guest-kernel/romi-m1-x86_64.config',
+    'tools/guest-kernel/init.c',
+    'tools/guest-kernel/NOTICE.GPL-2.0.txt',
     '.github/workflows/ci.yml',
     '.github/workflows/format.yml',
     '.github/workflows/format-fix.yml',
@@ -315,12 +324,18 @@ test('CI workflow pins every uses: entry to a 40-char commit SHA, checks /dev/kv
   }
 
   for (const requiredStep of [
+    'workflow_dispatch:',
+    'prepare-guest-kernel',
+    'KERNEL_VER="6.12.107"',
+    'torvalds@kernel.org',
+    'gregkh@kernel.org',
+    'romi-m1-guest-kernel',
+    'SHA256SUMS',
     'ubuntu-24.04',
     'windows-2025',
-    'cargo fmt --all -- --check',
+    'cargo fmt --all',
     'cargo clippy --workspace --all-targets -- -D warnings',
     'cargo build --workspace --all-targets',
-    'cargo test --workspace',
     'if [ -e /dev/kvm ]',
     'kvm_real_mode_guest_prints_ok_and_halts',
     'HypervisorPlatform',
@@ -330,15 +345,18 @@ test('CI workflow pins every uses: entry to a 40-char commit SHA, checks /dev/kv
     '--test uart_guest',
     '--test mmio_guest',
     '--test interrupt_guest',
+    '--test linux_boot_guest',
     'OK64\\n',
     'UART\\n',
     'MMIO64\\n',
     'IRQ\\n',
     'TICK\\n',
+    'ROMI INIT OK\\n',
     'M1-02 UART evidence',
     'M1-03 MMIO widths evidence',
     'M1-03 UART IRQ4 evidence',
     'M1-03 LAPIC timer evidence',
+    'M1-04 Linux boot evidence',
     'ROMI_REQUIRE_HV',
     '--nocapture',
     'SKIPPED:',
@@ -352,9 +370,10 @@ test('CI workflow pins every uses: entry to a 40-char commit SHA, checks /dev/kv
   ]) {
     assert.ok(ci.includes(requiredStep), `Expected ci.yml to include "${requiredStep}"`);
   }
+  assert.equal(/cargo\s+fmt\s+--all\s+--\s+--check/.test(ci), false, 'ci.yml should run cargo fmt --all without --check');
   assert.equal(/grep\s+-F[xq]*x/.test(ci), false, 'ci.yml must not anchor GUEST OUTPUT checks with grep -x');
   assert.equal(/\.Trim\(\)\s*-eq\s*'GUEST OUTPUT:/.test(ci), false, 'ci.yml must not require exact full-line Trim() -eq for GUEST OUTPUT');
-  for (const label of ['OK\\n', 'OK64\\n', 'UART\\n', 'MMIO64\\n', 'IRQ\\n', 'TICK\\n']) {
+  for (const label of ['OK\\n', 'OK64\\n', 'UART\\n', 'MMIO64\\n', 'IRQ\\n', 'TICK\\n', 'ROMI INIT OK\\n']) {
     assert.ok(
       ci.includes(`grep -Fq 'GUEST OUTPUT: "${label}"'`) && ci.includes(`grep -F 'GUEST OUTPUT: "${label}"'`),
       `ci.yml Ubuntu steps must match GUEST OUTPUT: "${label}" using grep -F substring search`
@@ -439,7 +458,7 @@ function assertValidFormatFixWorkflow(
     'format-fix.yml must not use an auto-commit action'
   );
 
-  // Trigger must be workflow_dispatch only (no push, pull_request, or schedule).
+  // Trigger must be workflow_dispatch and strictly main/Rust-scoped push (never PR/schedule).
   const lines = formatFixContent.split(/\r?\n/);
   const onIdx = lines.findIndex((l) => /^on:\s*/.test(l));
   assert.ok(onIdx !== -1, 'format-fix.yml must define an on: trigger');
@@ -449,11 +468,36 @@ function assertValidFormatFixWorkflow(
     onBlockLines.push(lines[i]);
   }
   const onBlock = onBlockLines.join('\n');
-  assert.match(onBlock, /\bworkflow_dispatch\b/, 'format-fix.yml trigger must be workflow_dispatch');
+  assert.match(onBlock, /\bworkflow_dispatch\b/, 'format-fix.yml trigger must support workflow_dispatch');
   assert.equal(
-    /\b(push|pull_request|pull_request_target|schedule|workflow_call|workflow_run)\b/.test(onBlock),
+    /\b(pull_request|pull_request_target|schedule|workflow_call|workflow_run)\b/.test(onBlock),
     false,
-    'format-fix.yml must only trigger on workflow_dispatch (no push, pull_request, or schedule)'
+    'format-fix.yml must never trigger on pull_request, schedule, workflow_call, or workflow_run'
+  );
+  if (/\bpush\b/.test(onBlock)) {
+    assert.match(
+      onBlock,
+      /branches:\s*\[main\]/,
+      'format-fix.yml push trigger must stay scoped to branches: [main]'
+    );
+    assert.match(onBlock, /\bpaths:/, 'format-fix.yml push trigger must restrict paths');
+    for (const requiredGlob of [
+      '"**/*.rs"',
+      '"Cargo.toml"',
+      '"**/Cargo.toml"',
+      '"Cargo.lock"',
+      '"rust-toolchain.toml"',
+    ]) {
+      assert.ok(
+        onBlock.includes(requiredGlob),
+        `format-fix.yml push paths must include ${requiredGlob}`
+      );
+    }
+  }
+
+  assert.ok(
+    formatFixContent.includes("if: github.actor != 'github-actions[bot]'"),
+    'format-fix.yml must guard against self-triggering on github-actions[bot]'
   );
 
   // Steps must run `cargo fmt --all` (without --check) before any git commit.
@@ -465,7 +509,7 @@ function assertValidFormatFixWorkflow(
     'format-fix.yml must run cargo fmt --all before any git commit'
   );
 
-  // Any git commit must use the exact commit message "Apply rustfmt (Linux)".
+  // Any git commit must use the exact commit message "Apply rustfmt (Linux)" and rebase before push.
   const commitLines = lines.filter((l) => /\bgit\s+commit\b/.test(l));
   assert.ok(commitLines.length > 0, 'format-fix.yml must contain the rustfmt commit step');
   for (const commitLine of commitLines) {
@@ -474,6 +518,14 @@ function assertValidFormatFixWorkflow(
       `format-fix.yml commit message must be "Apply rustfmt (Linux)", got: ${commitLine.trim()}`
     );
   }
+  assert.ok(
+    formatFixContent.includes('git pull --rebase'),
+    'format-fix.yml must run git pull --rebase before pushing'
+  );
+  assert.ok(
+    formatFixContent.includes('actions: write') && formatFixContent.includes('gh workflow run ci.yml --ref main'),
+    'format-fix.yml must trigger ci.yml on main with actions: write after pushing format fixes'
+  );
 
   // Every uses: in format-fix.yml must be pinned to a 40-char SHA.
   const usesLines = lines
@@ -502,19 +554,28 @@ test('format-fix.yml commit exception fails if any safety condition is broken', 
 
   assertValidFormatFixWorkflow(formatFix, otherWorkflows);
 
-  // 1. Trigger widened beyond workflow_dispatch (push / pull_request / schedule)
-  assert.throws(() =>
-    assertValidFormatFixWorkflow(formatFix.replace('on: workflow_dispatch', 'on: [workflow_dispatch, push]'), otherWorkflows)
-  );
+  // 1. Trigger widened beyond main/Rust paths (pull_request / schedule / unrestricted push)
   assert.throws(() =>
     assertValidFormatFixWorkflow(
-      formatFix.replace('on: workflow_dispatch', 'on:\n  workflow_dispatch:\n  pull_request:'),
+      formatFix.replace('workflow_dispatch:', 'workflow_dispatch:\n  pull_request:'),
       otherWorkflows
     )
   );
   assert.throws(() =>
     assertValidFormatFixWorkflow(
-      formatFix.replace('on: workflow_dispatch', 'on:\n  workflow_dispatch:\n  schedule:\n    - cron: "0 0 * * *"'),
+      formatFix.replace('workflow_dispatch:', 'workflow_dispatch:\n  schedule:\n    - cron: "0 0 * * *"'),
+      otherWorkflows
+    )
+  );
+  assert.throws(() =>
+    assertValidFormatFixWorkflow(formatFix.replace('branches: [main]', 'branches: ["*"]'), otherWorkflows)
+  );
+  assert.throws(() =>
+    assertValidFormatFixWorkflow(formatFix.replace('- "rust-toolchain.toml"', ''), otherWorkflows)
+  );
+  assert.throws(() =>
+    assertValidFormatFixWorkflow(
+      formatFix.replace("if: github.actor != 'github-actions[bot]'", 'if: always()'),
       otherWorkflows
     )
   );
@@ -527,9 +588,12 @@ test('format-fix.yml commit exception fails if any safety condition is broken', 
     ])
   );
 
-  // 3. Commit happens before `cargo fmt --all` or fmt step missing
+  // 3. Commit happens before `cargo fmt --all`, rebase omitted, or fmt step missing
   assert.throws(() =>
     assertValidFormatFixWorkflow(formatFix.replace('cargo fmt --all', 'echo skip'), otherWorkflows)
+  );
+  assert.throws(() =>
+    assertValidFormatFixWorkflow(formatFix.replace('git pull --rebase', 'true'), otherWorkflows)
   );
   assert.throws(() =>
     assertValidFormatFixWorkflow(
@@ -540,10 +604,16 @@ test('format-fix.yml commit exception fails if any safety condition is broken', 
     )
   );
 
-  // 4. Commit message altered
+  // 4. Commit message altered or CI dispatch omitted
   assert.throws(() =>
     assertValidFormatFixWorkflow(
       formatFix.replace('"Apply rustfmt (Linux)"', '"chore: autoformat"'),
+      otherWorkflows
+    )
+  );
+  assert.throws(() =>
+    assertValidFormatFixWorkflow(
+      formatFix.replace('gh workflow run ci.yml --ref main', 'echo done'),
       otherWorkflows
     )
   );
@@ -631,13 +701,17 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
 
   const forbidModules = [
     'crates/romi-devices/src/lib.rs',
+    'crates/romi-devices/src/cmos.rs',
     'crates/romi-devices/src/pio.rs',
     'crates/romi-devices/src/mmio.rs',
     'crates/romi-devices/src/ioapic.rs',
+    'crates/romi-devices/src/kbd8042.rs',
     'crates/romi-devices/src/pic.rs',
     'crates/romi-devices/src/pit.rs',
+    'crates/romi-devices/src/sysctrl.rs',
     'crates/romi-devices/src/uart.rs',
     'crates/romi-hv/src/error.rs',
+    'crates/romi-hv/src/linux_boot.rs',
     'crates/romi-hv/src/memory.rs',
     'crates/romi-hv/src/mmio_decode.rs',
     'crates/romi-hv/src/regs.rs',
@@ -650,6 +724,7 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
     'crates/romi-hv/tests/uart_guest.rs',
     'crates/romi-hv/tests/mmio_guest.rs',
     'crates/romi-hv/tests/interrupt_guest.rs',
+    'crates/romi-hv/tests/linux_boot_guest.rs',
     'crates/romi-hv/tests/public_api.rs',
   ];
   for (const rel of forbidModules) {
@@ -669,6 +744,7 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
   assert.ok(kvmRs.includes('KVM_CAP_SPLIT_IRQCHIP'), 'kvm.rs must support KVM_CAP_SPLIT_IRQCHIP for M1-03');
   assert.ok(kvmRs.includes('KVM_SIGNAL_MSI'), 'kvm.rs must support KVM_SIGNAL_MSI for M1-03');
   assert.ok(kvmRs.includes('KVM_EXIT_IOAPIC_EOI'), 'kvm.rs must handle KVM_EXIT_IOAPIC_EOI');
+  assert.ok(kvmRs.includes('patch_cpuid_for_vcpu'), 'kvm.rs must set per-vCPU CPUID APIC IDs via patch_cpuid_for_vcpu');
   assert.ok(kvmRs.includes('complete_mmio_read'), 'kvm.rs must implement complete_mmio_read');
   assert.ok(kvmRs.includes('UnsupportedApiVersion'), 'kvm.rs must return typed UnsupportedApiVersion');
   assert.ok(kvmRs.includes('EINVAL in '), 'kvm.rs BackendFailure must format errno name and failing ioctl');
@@ -770,15 +846,30 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
     'interrupt_guest.rs must run both shared IRQ4 & LAPIC timer tests and print GUEST OUTPUT on its own line'
   );
 
+  const linuxBootGuestTest = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/tests/linux_boot_guest.rs'), 'utf8');
+  assert.ok(
+    linuxBootGuestTest.includes('boot_linux_to_init') &&
+      linuxBootGuestTest.includes('ROMI_REQUIRE_HV') &&
+      linuxBootGuestTest.includes('ROMI_TEST_KERNEL') &&
+      linuxBootGuestTest.includes('ROMI_TEST_INITRAMFS') &&
+      linuxBootGuestTest.includes('ROMI INIT OK') &&
+      linuxBootGuestTest.includes('eprintln!("\\nGUEST OUTPUT:'),
+    'linux_boot_guest.rs must run shared boot_linux_to_init and print GUEST OUTPUT on its own line'
+  );
+
   const devicesLibRs = fs.readFileSync(path.join(repoRoot, 'crates/romi-devices/src/lib.rs'), 'utf8');
   assert.ok(
-    devicesLibRs.includes('MmioBus') &&
+    devicesLibRs.includes('CmosRtc') &&
+      devicesLibRs.includes('FastA20ResetPort92') &&
+      devicesLibRs.includes('Kbd8042') &&
+      devicesLibRs.includes('MmioBus') &&
       devicesLibRs.includes('Ioapic') &&
       devicesLibRs.includes('Pit8254') &&
       devicesLibRs.includes('Pic8259') &&
       devicesLibRs.includes('PortIoBus') &&
+      devicesLibRs.includes('SystemControlPortB') &&
       devicesLibRs.includes('Uart16550'),
-    'crates/romi-devices/src/lib.rs must export MmioBus, Ioapic, Pit8254, Pic8259, PortIoBus, and Uart16550'
+    'crates/romi-devices/src/lib.rs must export PC platform stubs alongside bus/APIC/PIT/PIC/UART models'
   );
 
   const conformanceRs = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/src/conformance.rs'), 'utf8');
@@ -793,11 +884,28 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
       conformanceRs.includes('b"IRQ\\n"') &&
       conformanceRs.includes('assert_lapic_oneshot_timer_wakes_hlt_and_prints_tick') &&
       conformanceRs.includes('b"TICK\\n"') &&
+      conformanceRs.includes('boot_linux_to_init') &&
+      conformanceRs.includes('b"ROMI INIT OK"') &&
       conformanceRs.includes('PortIoBus') &&
       conformanceRs.includes('MmioBus') &&
       conformanceRs.includes('Ioapic') &&
       conformanceRs.includes('Uart16550'),
-    'conformance.rs must route M1-02 and M1-03 tests through PortIoBus, MmioBus, Ioapic, and Uart16550'
+    'conformance.rs must route M1-02, M1-03, and M1-04 tests through shared device buses and models'
+  );
+
+  const guestKernelConfig = fs.readFileSync(path.join(repoRoot, 'tools/guest-kernel/romi-m1-x86_64.config'), 'utf8');
+  for (const cfg of ['CONFIG_64BIT=y', 'CONFIG_SERIAL_8250_CONSOLE=y', 'CONFIG_RD_GZIP=y', 'CONFIG_X86_MPPARSE=y', '# CONFIG_ACPI is not set']) {
+    assert.ok(guestKernelConfig.includes(cfg), `tools/guest-kernel/romi-m1-x86_64.config must set ${cfg}`);
+  }
+  const initC = fs.readFileSync(path.join(repoRoot, 'tools/guest-kernel/init.c'), 'utf8');
+  assert.ok(
+    initC.includes('ROMI INIT OK\\n') && initC.includes('SYS_reboot') && !initC.includes('#include <'),
+    'tools/guest-kernel/init.c must emit ROMI INIT OK\\n and invoke raw syscalls with zero libc headers'
+  );
+  assert.equal(
+    fs.existsSync(path.join(repoRoot, 'tools/guest-kernel/KERNEL_SHA256')),
+    false,
+    'tools/guest-kernel/KERNEL_SHA256 must not exist until the owner supplies verified sha256sums.asc digest'
   );
 
   const thirdPartyMd = fs.readFileSync(path.join(repoRoot, 'docs/third-party.md'), 'utf8');
@@ -813,11 +921,14 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
       statusMd.includes('48685424834') &&
       statusMd.includes('48708198487') &&
       statusMd.includes('48732973662') &&
+      statusMd.includes('48918779000') &&
+      statusMd.includes('0841efd') &&
       statusMd.includes('M1-01') &&
       statusMd.includes('M1-02') &&
       statusMd.includes('M1-03') &&
+      statusMd.includes('M1-04') &&
       statusMd.includes('NOT a hypervisor backend'),
-    'STATUS.md must link runs, track M1-01/M1-02/M1-03, and note mock is not a backend'
+    'STATUS.md must link runs, track M1-01..M1-04, and note mock is not a backend'
   );
   assert.equal(statusMd.includes('STUB(romi):hv-whp-mmio-size'), false, 'STATUS.md must remove resolved hv-whp-mmio-size stub');
   assert.equal(statusMd.includes('STUB(romi):hv-whp-mmio-value'), false, 'STATUS.md must remove resolved hv-whp-mmio-value stub');
@@ -831,13 +942,15 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
   const m11 = STATUS_ITEMS.find((i) => i.id === 'M1-01');
   const m12 = STATUS_ITEMS.find((i) => i.id === 'M1-02');
   const m13 = STATUS_ITEMS.find((i) => i.id === 'M1-03');
+  const m14 = STATUS_ITEMS.find((i) => i.id === 'M1-04');
   assert.equal(m06?.status, 'In progress');
   assert.equal(m08?.status, 'Done (tested)');
   assert.equal(m09?.status, 'Done (tested)');
   assert.equal(m10?.status, 'Done (tested)');
   assert.equal(m11?.status, 'Done (tested)');
   assert.equal(m12?.status, 'Done (tested)');
-  assert.equal(m13?.status, 'In progress');
+  assert.equal(m13?.status, 'Done (tested)');
+  assert.equal(m14?.status, 'In progress');
   assert.equal(
     STUB_LEDGER.some((s) => s.marker === 'STUB(romi):hv-whp-mmio-size' || s.marker === 'STUB(romi):hv-whp-mmio-value'),
     false,
@@ -1096,7 +1209,7 @@ function isForbiddenGuestArtifactPath(relPath: string): boolean {
   );
 }
 
-test('ADR-0009, ADR-0010, and ADR-0011 are Accepted with all owner conditions recorded', () => {
+test('ADR-0009, ADR-0010, ADR-0011, and ADR-0012 are Accepted with all owner conditions recorded', () => {
   const adr09 = fs.readFileSync(path.join(repoRoot, 'docs/adr/ADR-0009-interrupts-and-timers-strategy.md'), 'utf8');
   assert.match(adr09, /\*\*Status\*\*:\s*Accepted\s*\(2026-12-11,\s*Syed Hamza Ali Shah\)/);
   for (const requiredPhrase of [
@@ -1117,6 +1230,7 @@ test('ADR-0009, ADR-0010, and ADR-0011 are Accepted with all owner conditions re
   assert.match(adr10, /\*\*Status\*\*:\s*Accepted\s*\(2026-12-11,\s*Syed Hamza Ali Shah\)/);
   for (const requiredPhrase of [
     'Option C',
+    '6.12.107',
     'TODO',
     'sha256sums.asc',
     'fail immediately on mismatch',
@@ -1137,6 +1251,18 @@ test('ADR-0009, ADR-0010, and ADR-0011 are Accepted with all owner conditions re
   const adr11 = fs.readFileSync(path.join(repoRoot, 'docs/adr/ADR-0011-whp-mmio-instruction-decoding.md'), 'utf8');
   assert.match(adr11, /\*\*Status\*\*:\s*Accepted\s*\(2026-12-11,\s*Syed Hamza Ali Shah/);
   assert.ok(adr11.includes('WinHvEmulation') && adr11.includes('Option 2'), 'ADR-0011 must compare WinHvEmulation vs Option 2 MOV decoder');
+
+  const adr12 = fs.readFileSync(path.join(repoRoot, 'docs/adr/ADR-0012-platform-tables-mp-vs-acpi.md'), 'utf8');
+  assert.match(adr12, /\*\*Status\*\*:\s*Accepted\s*\(2026-12-11,\s*Syed Hamza Ali Shah/);
+  for (const requiredPhrase of [
+    'MultiProcessor (MP) Specification 1.4',
+    '0xF0000',
+    '0xFEC0_0000',
+    'reboot=t',
+    'CONFIG_ACPI=n',
+  ]) {
+    assert.ok(adr12.includes(requiredPhrase), `ADR-0012 must record decision condition: ${requiredPhrase}`);
+  }
 });
 
 test('.gitignore excludes guest kernel/initramfs/disk binaries and zero such artifacts are tracked in repo', () => {

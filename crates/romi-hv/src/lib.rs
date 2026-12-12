@@ -7,6 +7,7 @@
 
 pub mod conformance;
 pub mod error;
+pub mod linux_boot;
 pub mod memory;
 pub mod mmio_decode;
 pub mod regs;

@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
-use crate::pio::PortIoDevice;
+use std::sync::{Arc, Mutex};
+
+use crate::pio::{PortIoBus, PortIoDevice, PortIoError, PortRange};
 
 /// Standard PC master and slave 8259A PIC port ranges.
 pub const PIC1_BASE_PORT: u16 = 0x0020;
@@ -250,6 +252,63 @@ impl Pic8259 {
             Some(vector)
         }
     }
+}
+
+/// Master 8259A port range (`0x0020..=0x0021`) adapter for shared [`Pic8259`].
+#[derive(Debug, Clone)]
+pub struct Pic8259MasterPort(pub Arc<Mutex<Pic8259>>);
+
+impl PortIoDevice for Pic8259MasterPort {
+    fn port_read(&mut self, offset: u16, size: u8) -> u32 {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .master
+            .port_read(offset, size)
+    }
+
+    fn port_write(&mut self, offset: u16, size: u8, value: u32) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .master
+            .port_write(offset, size, value);
+    }
+}
+
+/// Slave 8259A port range (`0x00A0..=0x00A1`) adapter for shared [`Pic8259`].
+#[derive(Debug, Clone)]
+pub struct Pic8259SlavePort(pub Arc<Mutex<Pic8259>>);
+
+impl PortIoDevice for Pic8259SlavePort {
+    fn port_read(&mut self, offset: u16, size: u8) -> u32 {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .slave
+            .port_read(offset, size)
+    }
+
+    fn port_write(&mut self, offset: u16, size: u8, value: u32) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .slave
+            .port_write(offset, size, value);
+    }
+}
+
+/// Registers both master (`0x0020..=0x0021`) and slave (`0x00A0..=0x00A1`) 8259A PICs on `bus`.
+pub fn register_pic8259(bus: &mut PortIoBus, pic: Arc<Mutex<Pic8259>>) -> Result<(), PortIoError> {
+    bus.register(
+        PortRange::new(PIC1_BASE_PORT, PIC_PORT_LEN)?,
+        Box::new(Pic8259MasterPort(Arc::clone(&pic))),
+    )?;
+    bus.register(
+        PortRange::new(PIC2_BASE_PORT, PIC_PORT_LEN)?,
+        Box::new(Pic8259SlavePort(pic)),
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]

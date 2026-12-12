@@ -1,15 +1,20 @@
 #![forbid(unsafe_code)]
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use romi_devices::uart::{COM1_BASE_PORT, UART_PORT_LEN};
 use romi_devices::{
-    InMemorySink, Ioapic, IoapicDeliveryMode, IoapicDestinationMode, IoapicIrqMessage, MmioBus,
-    MmioDevice, MmioRange, PortIoBus, PortRange, Uart16550, IOAPIC_DEFAULT_BASE, IOAPIC_MMIO_LEN,
+    register_kbd8042, register_pic8259, CmosRtc, FastA20ResetPort92, InMemorySink, Ioapic,
+    IoapicDeliveryMode, IoapicDestinationMode, IoapicIrqMessage, Kbd8042, MmioBus, MmioDevice,
+    MmioRange, Pic8259, Pit8254, PortIoBus, PortRange, SystemControlPortB, Uart16550,
+    CMOS_BASE_PORT, CMOS_PORT_LEN, IOAPIC_DEFAULT_BASE, IOAPIC_MMIO_LEN, PIT_BASE_PORT,
+    PIT_FREQUENCY_HZ, PIT_PORT_LEN, PORT92_FAST_RESET_PORT, SYSTEM_CONTROL_B_PORT,
 };
 
 use crate::error::HvError;
+use crate::linux_boot::{prepare_linux_boot, PINNED_CMDLINE};
 use crate::memory::{HostMemory, MemoryPermissions};
 use crate::regs::{check_sregs_kernel_rules, DescriptorTable, SpecialRegs, StandardRegs};
 use crate::traits::{
@@ -1155,6 +1160,250 @@ pub fn configure_long_mode_sregs(
     sregs
 }
 
+fn format_serial_tail(bytes: &[u8], max_bytes: usize) -> String {
+    let start = bytes.len().saturating_sub(max_bytes);
+    String::from_utf8_lossy(&bytes[start..]).into_owned()
+}
+
+fn contains_romi_init_ok(bytes: &[u8]) -> bool {
+    bytes
+        .windows(b"ROMI INIT OK".len())
+        .any(|w| w == b"ROMI INIT OK")
+}
+
+/// Shared `M1-04` conformance runner: boots an unmodified Linux `x86-64` `bzImage` + `initramfs`
+/// to `/init` (`"ROMI INIT OK\n"`) and clean reboot (`VmExit::Shutdown` or `8042`/`0x92` reset)
+/// using [`PortIoBus`], [`MmioBus`], [`Ioapic`], [`Pic8259`], [`Pit8254`], [`CmosRtc`],
+/// [`Kbd8042`], [`SystemControlPortB`], and [`Uart16550`].
+pub fn boot_linux_to_init<H: Hypervisor>(
+    hv: &H,
+    kernel_path: &Path,
+    initrd_path: &Path,
+) -> Vec<u8> {
+    const LINUX_BOOT_TIMEOUT: Duration = Duration::from_secs(120);
+
+    let kernel = std::fs::read(kernel_path).unwrap_or_else(|err| {
+        panic!(
+            "failed to read guest kernel bzImage at {}: {err}",
+            kernel_path.display()
+        )
+    });
+    let initrd = std::fs::read(initrd_path).unwrap_or_else(|err| {
+        panic!(
+            "failed to read guest initramfs at {}: {err}",
+            initrd_path.display()
+        )
+    });
+
+    let mut vm = hv
+        .create_vm_with_config(VmConfig::with_lapic())
+        .expect("create_vm_with_config(with_lapic) should succeed");
+    let mut vcpu = vm.create_vcpu(0).expect("create vcpu 0");
+    let base_sregs = vcpu.get_sregs().expect("get initial vcpu sregs");
+
+    let prep = prepare_linux_boot(&kernel, &initrd, PINNED_CMDLINE, base_sregs)
+        .expect("prepare unmodified Linux bzImage boot layout");
+    vm.map_memory(0, 0x0000, prep.memory, MemoryPermissions::READ_WRITE_EXEC)
+        .expect("map Linux guest RAM at GPA 0");
+    vcpu.set_sregs(&prep.initial_sregs)
+        .expect("set 64-bit Linux boot SpecialRegs");
+    vcpu.set_regs(&prep.initial_regs)
+        .expect("set 64-bit Linux boot StandardRegs");
+
+    let mut pio_bus = PortIoBus::new();
+    let (uart, sink) = attach_shared_com1_uart(&mut pio_bus);
+
+    let pit = Arc::new(Mutex::new(Pit8254::new()));
+    pio_bus
+        .register(
+            PortRange::new(PIT_BASE_PORT, PIT_PORT_LEN).expect("PIT port range"),
+            Box::new(Arc::clone(&pit)),
+        )
+        .expect("register PIT");
+
+    let pic = Arc::new(Mutex::new(Pic8259::new()));
+    register_pic8259(&mut pio_bus, pic).expect("register master/slave 8259A PIC");
+
+    pio_bus
+        .register(
+            PortRange::new(CMOS_BASE_PORT, CMOS_PORT_LEN).expect("CMOS port range"),
+            Box::new(CmosRtc::new()),
+        )
+        .expect("register CMOS/RTC");
+
+    let kbd = Arc::new(Mutex::new(Kbd8042::new()));
+    register_kbd8042(&mut pio_bus, Arc::clone(&kbd)).expect("register 8042 controller");
+
+    pio_bus
+        .register(
+            PortRange::new(SYSTEM_CONTROL_B_PORT, 1).expect("port 0x61 range"),
+            Box::new(SystemControlPortB::new(Arc::clone(&pit))),
+        )
+        .expect("register System Control Port B (0x61)");
+
+    let port92 = Arc::new(Mutex::new(FastA20ResetPort92::new()));
+    pio_bus
+        .register(
+            PortRange::new(PORT92_FAST_RESET_PORT, 1).expect("port 0x92 range"),
+            Box::new(Arc::clone(&port92)),
+        )
+        .expect("register Fast A20/Reset port 0x92");
+
+    let ioapic = Arc::new(Mutex::new(Ioapic::new()));
+    let mut mmio_bus = MmioBus::new();
+    mmio_bus
+        .register(
+            MmioRange::new(IOAPIC_DEFAULT_BASE, IOAPIC_MMIO_LEN).expect("IOAPIC MMIO range"),
+            Box::new(Arc::clone(&ioapic)),
+        )
+        .expect("register IOAPIC");
+
+    let started = Instant::now();
+    let mut last_tick_at = started;
+    let mut tick_rem_ns: u128 = 0;
+    let mut prev_uart_irq = false;
+    let mut clean_shutdown = false;
+    let mut last_exit: Option<VmExit> = None;
+
+    while started.elapsed() < LINUX_BOOT_TIMEOUT {
+        let now = Instant::now();
+        let delta_ns = now.duration_since(last_tick_at).as_nanos();
+        last_tick_at = now;
+        tick_rem_ns += delta_ns * u128::from(PIT_FREQUENCY_HZ);
+        let pit_ticks = (tick_rem_ns / 1_000_000_000) as u64;
+        tick_rem_ns %= 1_000_000_000;
+        if pit_ticks > 0 {
+            let irq0_edges = pit
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .advance_ticks(pit_ticks);
+            if irq0_edges > 0 {
+                if let Some(msg) = ioapic
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .trigger_edge(2)
+                {
+                    let _ = vm.inject_interrupt(interrupt_message_from_ioapic(msg));
+                }
+            }
+        }
+
+        let exit = vcpu.run().expect("run Linux boot vCPU");
+        last_exit = Some(exit.clone());
+
+        match exit {
+            VmExit::Mmio {
+                is_write: true,
+                addr,
+                size,
+                value,
+            } => {
+                mmio_bus.write(addr, size, value);
+            }
+            VmExit::Mmio {
+                is_write: false,
+                addr,
+                size,
+                ..
+            } => {
+                let value = mmio_bus.read(addr, size);
+                vcpu.complete_mmio_read(value)
+                    .expect("complete MMIO read during Linux boot");
+            }
+            VmExit::Pio {
+                direction: IoDirection::Out,
+                port,
+                size,
+                value,
+            } => {
+                pio_bus.write(port, size, value);
+
+                if kbd
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take_reset_requested()
+                    || port92
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take_reset_requested()
+                {
+                    clean_shutdown = true;
+                    break;
+                }
+
+                let cur_uart_irq = uart.lock().unwrap_or_else(|e| e.into_inner()).irq_pending();
+                if !prev_uart_irq && cur_uart_irq {
+                    if let Some(msg) = ioapic
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .trigger_edge(4)
+                    {
+                        let _ = vm.inject_interrupt(interrupt_message_from_ioapic(msg));
+                    }
+                }
+                prev_uart_irq = cur_uart_irq;
+            }
+            VmExit::Pio {
+                direction: IoDirection::In,
+                port,
+                size,
+                ..
+            } => {
+                let value = pio_bus.read(port, size);
+                let mut regs = vcpu.get_regs().expect("get_regs on PIO IN");
+                regs.rax = inject_pio_in_rax(regs.rax, size, value).expect("inject PIO IN");
+                vcpu.set_regs(&regs).expect("set_regs on PIO IN");
+
+                let cur_uart_irq = uart.lock().unwrap_or_else(|e| e.into_inner()).irq_pending();
+                if !prev_uart_irq && cur_uart_irq {
+                    if let Some(msg) = ioapic
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .trigger_edge(4)
+                    {
+                        let _ = vm.inject_interrupt(interrupt_message_from_ioapic(msg));
+                    }
+                }
+                prev_uart_irq = cur_uart_irq;
+            }
+            VmExit::IoapicEoi { vector } => {
+                ioapic.lock().unwrap_or_else(|e| e.into_inner()).eoi(vector);
+            }
+            VmExit::Hlt => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            VmExit::Shutdown => {
+                clean_shutdown = true;
+                break;
+            }
+            VmExit::Unhandled { reason, detail } => {
+                let serial_now = sink.snapshot();
+                panic!(
+                    "Linux boot stopped with VmExit::Unhandled(reason={reason}, detail={detail:?}) after {:?}\n--- Serial tail (last 8 KiB) ---\n{}",
+                    started.elapsed(),
+                    format_serial_tail(&serial_now, 8192)
+                );
+            }
+        }
+    }
+
+    let serial_out = sink.snapshot();
+    assert!(
+        clean_shutdown,
+        "Linux boot did not cleanly shut down or reboot within {:?}; last_exit={last_exit:?}\n--- Serial tail (last 8 KiB) ---\n{}",
+        started.elapsed(),
+        format_serial_tail(&serial_out, 8192)
+    );
+    assert!(
+        contains_romi_init_ok(&serial_out),
+        "Linux boot serial log did not contain ROMI INIT OK after {:?}; last_exit={last_exit:?}\n--- Serial tail (last 8 KiB) ---\n{}",
+        started.elapsed(),
+        format_serial_tail(&serial_out, 8192)
+    );
+
+    serial_out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1208,5 +1457,13 @@ mod tests {
         assert_eq!(u16::from_le_bytes([gate[0], gate[1]]), 0x4300);
         assert_eq!(u16::from_le_bytes([gate[2], gate[3]]), 0x0008);
         assert_eq!(gate[5], 0x8E);
+    }
+
+    #[test]
+    fn contains_romi_init_ok_handles_crlf_and_serial_tail_bounds() {
+        assert!(contains_romi_init_ok(b"[    0.42] Run /init\r\nROMI INIT OK\r\n"));
+        assert!(!contains_romi_init_ok(b"[    0.42] Kernel panic - not syncing"));
+        assert_eq!(format_serial_tail(b"abcdef", 4), "cdef");
+        assert_eq!(format_serial_tail(b"abc", 10), "abc");
     }
 }
