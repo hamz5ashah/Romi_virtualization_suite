@@ -66,7 +66,9 @@ impl fmt::Debug for HvError {
             Self::InvalidMemoryMapping(msg) => {
                 f.debug_tuple("InvalidMemoryMapping").field(msg).finish()
             }
-            Self::SlotAlreadyMapped(slot) => f.debug_tuple("SlotAlreadyMapped").field(slot).finish(),
+            Self::SlotAlreadyMapped(slot) => {
+                f.debug_tuple("SlotAlreadyMapped").field(slot).finish()
+            }
             Self::SlotNotMapped(slot) => f.debug_tuple("SlotNotMapped").field(slot).finish(),
             Self::MemoryOverlap { guest_addr, size } => f
                 .debug_struct("MemoryOverlap")
@@ -183,7 +185,10 @@ impl fmt::Display for HvError {
             }
             Self::BackendFailure { code, context } => {
                 let hex = code_as_u32(*code);
-                write!(f, "hypervisor backend error (0x{hex:08X} / {code}) in {context}")
+                write!(
+                    f,
+                    "hypervisor backend error (0x{hex:08X} / {code}) in {context}"
+                )
             }
             Self::InvalidSpecialRegs {
                 code,

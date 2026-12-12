@@ -1292,10 +1292,8 @@ mod tests {
         assert!(format!("{access_err}").contains("0x80070005"));
         assert!(format!("{access_err:?}").contains("0x80070005"));
 
-        let vid_err = whp_backend_err!(
-            "WHvMapGpaRange",
-            HR_ERROR_VID_PARTITION_ALREADY_EXISTS_CODE
-        );
+        let vid_err =
+            whp_backend_err!("WHvMapGpaRange", HR_ERROR_VID_PARTITION_ALREADY_EXISTS_CODE);
         assert_eq!(
             vid_err,
             HvError::BackendFailure {
@@ -1366,7 +1364,12 @@ mod tests {
         );
 
         let apic_page = HostMemory::new_zeroed(PAGE_SIZE).expect("allocate 4 KiB APIC test page");
-        let apic_res = vm.map_memory(1, WHP_LAPIC_MMIO_BASE, apic_page, MemoryPermissions::READ_WRITE);
+        let apic_res = vm.map_memory(
+            1,
+            WHP_LAPIC_MMIO_BASE,
+            apic_page,
+            MemoryPermissions::READ_WRITE,
+        );
         assert_eq!(
             apic_res,
             Err(HvError::InvalidMemoryMapping(
