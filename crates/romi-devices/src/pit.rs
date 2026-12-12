@@ -145,11 +145,7 @@ impl PitChannel {
     fn load_counter(&mut self) {
         self.count = self.effective_reload();
         self.armed = true;
-        if self.mode == PitMode::InterruptOnTerminalCount {
-            self.out = false;
-        } else {
-            self.out = true;
-        }
+        self.out = self.mode != PitMode::InterruptOnTerminalCount;
     }
 
     fn read_data(&mut self) -> u8 {
@@ -274,13 +270,10 @@ impl Pit8254 {
         if channel_sel == 3 {
             // Read-back command: latch count for selected channels (bits 1,2,3 -> ch 0,1,2).
             if (cmd & 0x20) == 0 {
-                for ch_idx in 0..3 {
-                    if (cmd & (1 << (ch_idx + 1))) != 0 {
-                        let ch = &mut self.channels[ch_idx];
-                        if ch.latched_value.is_none() {
-                            ch.latched_value = Some(ch.count_as_u16());
-                            ch.read_msb_next = false;
-                        }
+                for (ch_idx, ch) in self.channels.iter_mut().enumerate() {
+                    if (cmd & (1 << (ch_idx + 1))) != 0 && ch.latched_value.is_none() {
+                        ch.latched_value = Some(ch.count_as_u16());
+                        ch.read_msb_next = false;
                     }
                 }
             }
@@ -293,7 +286,7 @@ impl Pit8254 {
             2 => PitAccessMode::HiByte,
             _ => PitAccessMode::LoHiByte,
         };
-        let raw_mode = ((cmd >> 1) & 0x07) & 0x07;
+        let raw_mode = (cmd >> 1) & 0x07;
         let mode = match raw_mode {
             0 => PitMode::InterruptOnTerminalCount,
             1 => PitMode::HardwareOneShot,
