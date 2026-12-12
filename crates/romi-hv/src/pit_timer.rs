@@ -89,7 +89,9 @@ impl PitIrq0Worker {
             }
             match next_delay {
                 Some(delay) => {
-                    let _ = self.waker.wait_timeout(guard, delay.max(Duration::from_micros(1)));
+                    let _ = self
+                        .waker
+                        .wait_timeout(guard, delay.max(Duration::from_micros(1)));
                 }
                 None => {
                     let _ = self.waker.wait(guard);

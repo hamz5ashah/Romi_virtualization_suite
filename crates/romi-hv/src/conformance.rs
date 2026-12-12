@@ -1754,26 +1754,16 @@ pub fn boot_linux_to_init<H: Hypervisor>(
 
     let serial_out = sink.snapshot();
     if !clean_shutdown {
-        let diag = format_boot_failure_diagnostics(
-            &vcpu,
-            &serial_out,
-            &recent_exits,
-            halted,
-            &timer_diag,
-        );
+        let diag =
+            format_boot_failure_diagnostics(&vcpu, &serial_out, &recent_exits, halted, &timer_diag);
         panic!(
             "Linux boot did not cleanly shut down or reboot within {:?}\n{diag}",
             started.elapsed()
         );
     }
     if !contains_romi_init_ok(&serial_out) {
-        let diag = format_boot_failure_diagnostics(
-            &vcpu,
-            &serial_out,
-            &recent_exits,
-            halted,
-            &timer_diag,
-        );
+        let diag =
+            format_boot_failure_diagnostics(&vcpu, &serial_out, &recent_exits, halted, &timer_diag);
         panic!(
             "Linux boot serial log did not contain ROMI INIT OK after {:?}\n{diag}",
             started.elapsed()

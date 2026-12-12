@@ -77,8 +77,8 @@ impl FakePitClock {
 impl PitClock for FakePitClock {
     fn now_ticks(&self) -> u64 {
         let ns = u128::from(self.nanos.load(Ordering::SeqCst));
-        let from_ns = u64::try_from((ns * u128::from(PIT_FREQUENCY_HZ)) / 1_000_000_000)
-            .unwrap_or(u64::MAX);
+        let from_ns =
+            u64::try_from((ns * u128::from(PIT_FREQUENCY_HZ)) / 1_000_000_000).unwrap_or(u64::MAX);
         from_ns.saturating_add(self.extra_ticks.load(Ordering::SeqCst))
     }
 }
@@ -761,6 +761,9 @@ mod tests {
         let t0 = clock.now_ticks();
         std::thread::sleep(Duration::from_millis(20));
         let t1 = clock.now_ticks();
-        assert!(t1 > t0, "expected InstantPitClock ticks to advance ({t0} -> {t1})");
+        assert!(
+            t1 > t0,
+            "expected InstantPitClock ticks to advance ({t0} -> {t1})"
+        );
     }
 }
