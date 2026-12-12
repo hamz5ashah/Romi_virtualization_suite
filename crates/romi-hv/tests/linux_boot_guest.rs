@@ -19,8 +19,8 @@ fn linux_kernel_boots_to_init_and_prints_banner() {
         return;
     };
 
-    let kernel_path = PathBuf::from(&kernel_str);
-    let initrd_path = PathBuf::from(&initrd_str);
+    let kernel_path = PathBuf::from(kernel_str);
+    let initrd_path = PathBuf::from(initrd_str);
     if !kernel_path.is_file() || !initrd_path.is_file() {
         if require_hv {
             panic!(

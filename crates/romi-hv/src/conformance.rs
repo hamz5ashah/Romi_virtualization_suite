@@ -1289,7 +1289,7 @@ pub fn boot_linux_to_init<H: Hypervisor>(
         }
 
         let exit = vcpu.run().expect("run Linux boot vCPU");
-        last_exit = Some(exit.clone());
+        last_exit = Some(exit);
 
         match exit {
             VmExit::Mmio {
