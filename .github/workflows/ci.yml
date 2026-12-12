@@ -83,12 +83,16 @@ jobs:
             echo "ERROR: guest.log is missing 'running 1 test' — KVM guest test did not run." >&2
             exit 1
           fi
-          if ! grep -Fxq 'GUEST OUTPUT: "OK\n"' guest.log; then
+          if ! grep -Fq 'test result: ok. 1 passed' guest.log; then
+            echo "ERROR: guest.log is missing 'test result: ok. 1 passed' — KVM guest test did not pass." >&2
+            exit 1
+          fi
+          if ! grep -Fq 'GUEST OUTPUT: "OK\n"' guest.log; then
             echo "ERROR: guest.log is missing 'GUEST OUTPUT: \"OK\\n\"' — KVM guest output evidence is absent." >&2
             exit 1
           fi
-          guest_line=$(grep -Fx 'GUEST OUTPUT: "OK\n"' guest.log | head -n 1)
-          result_line=$(grep -F 'test result:' guest.log | tail -n 1 || true)
+          guest_line=$(grep -F 'GUEST OUTPUT: "OK\n"' guest.log | head -n 1)
+          result_line=$(grep -F 'test result: ok. 1 passed' guest.log | tail -n 1)
           {
             printf '### KVM Guest Test Evidence (%s)\n' "${{ matrix.os }}"
             printf -- '- **OS:** `%s`\n' "${{ matrix.os }}"
@@ -111,12 +115,16 @@ jobs:
             echo "ERROR: long-mode-guest.log is missing 'running 1 test' — 64-bit KVM guest test did not run." >&2
             exit 1
           fi
-          if ! grep -Fxq 'GUEST OUTPUT: "OK64\n"' long-mode-guest.log; then
+          if ! grep -Fq 'test result: ok. 1 passed' long-mode-guest.log; then
+            echo "ERROR: long-mode-guest.log is missing 'test result: ok. 1 passed' — 64-bit KVM guest test did not pass." >&2
+            exit 1
+          fi
+          if ! grep -Fq 'GUEST OUTPUT: "OK64\n"' long-mode-guest.log; then
             echo "ERROR: long-mode-guest.log is missing 'GUEST OUTPUT: \"OK64\\n\"' — 64-bit KVM guest output evidence is absent." >&2
             exit 1
           fi
-          guest_line=$(grep -Fx 'GUEST OUTPUT: "OK64\n"' long-mode-guest.log | head -n 1)
-          result_line=$(grep -F 'test result:' long-mode-guest.log | tail -n 1 || true)
+          guest_line=$(grep -F 'GUEST OUTPUT: "OK64\n"' long-mode-guest.log | head -n 1)
+          result_line=$(grep -F 'test result: ok. 1 passed' long-mode-guest.log | tail -n 1)
           {
             printf '### M1-01 64-bit Long-Mode Guest Evidence (%s)\n' "${{ matrix.os }}"
             printf -- '- **OS:** `%s`\n' "${{ matrix.os }}"
@@ -139,12 +147,16 @@ jobs:
             echo "ERROR: uart-guest.log is missing 'running 1 test' — KVM UART guest test did not run." >&2
             exit 1
           fi
-          if ! grep -Fxq 'GUEST OUTPUT: "UART\n"' uart-guest.log; then
+          if ! grep -Fq 'test result: ok. 1 passed' uart-guest.log; then
+            echo "ERROR: uart-guest.log is missing 'test result: ok. 1 passed' — KVM UART guest test did not pass." >&2
+            exit 1
+          fi
+          if ! grep -Fq 'GUEST OUTPUT: "UART\n"' uart-guest.log; then
             echo "ERROR: uart-guest.log is missing 'GUEST OUTPUT: \"UART\\n\"' — KVM UART guest output evidence is absent." >&2
             exit 1
           fi
-          guest_line=$(grep -Fx 'GUEST OUTPUT: "UART\n"' uart-guest.log | head -n 1)
-          result_line=$(grep -F 'test result:' uart-guest.log | tail -n 1 || true)
+          guest_line=$(grep -F 'GUEST OUTPUT: "UART\n"' uart-guest.log | head -n 1)
+          result_line=$(grep -F 'test result: ok. 1 passed' uart-guest.log | tail -n 1)
           {
             printf '### M1-02 UART evidence (%s)\n' "${{ matrix.os }}"
             printf -- '- **OS:** `%s`\n' "${{ matrix.os }}"
@@ -167,12 +179,16 @@ jobs:
             echo "ERROR: mmio-guest.log is missing 'running 1 test' — KVM MMIO guest test did not run." >&2
             exit 1
           fi
-          if ! grep -Fxq 'GUEST OUTPUT: "MMIO64\n"' mmio-guest.log; then
+          if ! grep -Fq 'test result: ok. 1 passed' mmio-guest.log; then
+            echo "ERROR: mmio-guest.log is missing 'test result: ok. 1 passed' — KVM MMIO guest test did not pass." >&2
+            exit 1
+          fi
+          if ! grep -Fq 'GUEST OUTPUT: "MMIO64\n"' mmio-guest.log; then
             echo "ERROR: mmio-guest.log is missing 'GUEST OUTPUT: \"MMIO64\\n\"' — KVM MMIO output evidence is absent." >&2
             exit 1
           fi
-          guest_line=$(grep -Fx 'GUEST OUTPUT: "MMIO64\n"' mmio-guest.log | head -n 1)
-          result_line=$(grep -F 'test result:' mmio-guest.log | tail -n 1 || true)
+          guest_line=$(grep -F 'GUEST OUTPUT: "MMIO64\n"' mmio-guest.log | head -n 1)
+          result_line=$(grep -F 'test result: ok. 1 passed' mmio-guest.log | tail -n 1)
           {
             printf '### M1-03 MMIO widths evidence (%s)\n' "${{ matrix.os }}"
             printf -- '- **OS:** `%s`\n' "${{ matrix.os }}"
@@ -195,12 +211,16 @@ jobs:
             echo "ERROR: irq-guest.log is missing 'running 1 test' — KVM IRQ guest test did not run." >&2
             exit 1
           fi
-          if ! grep -Fxq 'GUEST OUTPUT: "IRQ\n"' irq-guest.log; then
+          if ! grep -Fq 'test result: ok. 1 passed' irq-guest.log; then
+            echo "ERROR: irq-guest.log is missing 'test result: ok. 1 passed' — KVM IRQ guest test did not pass." >&2
+            exit 1
+          fi
+          if ! grep -Fq 'GUEST OUTPUT: "IRQ\n"' irq-guest.log; then
             echo "ERROR: irq-guest.log is missing 'GUEST OUTPUT: \"IRQ\\n\"' — KVM IRQ output evidence is absent." >&2
             exit 1
           fi
-          guest_line=$(grep -Fx 'GUEST OUTPUT: "IRQ\n"' irq-guest.log | head -n 1)
-          result_line=$(grep -F 'test result:' irq-guest.log | tail -n 1 || true)
+          guest_line=$(grep -F 'GUEST OUTPUT: "IRQ\n"' irq-guest.log | head -n 1)
+          result_line=$(grep -F 'test result: ok. 1 passed' irq-guest.log | tail -n 1)
           {
             printf '### M1-03 UART IRQ4 evidence (%s)\n' "${{ matrix.os }}"
             printf -- '- **OS:** `%s`\n' "${{ matrix.os }}"
@@ -223,12 +243,16 @@ jobs:
             echo "ERROR: tick-guest.log is missing 'running 1 test' — KVM LAPIC timer test did not run." >&2
             exit 1
           fi
-          if ! grep -Fxq 'GUEST OUTPUT: "TICK\n"' tick-guest.log; then
+          if ! grep -Fq 'test result: ok. 1 passed' tick-guest.log; then
+            echo "ERROR: tick-guest.log is missing 'test result: ok. 1 passed' — KVM LAPIC timer test did not pass." >&2
+            exit 1
+          fi
+          if ! grep -Fq 'GUEST OUTPUT: "TICK\n"' tick-guest.log; then
             echo "ERROR: tick-guest.log is missing 'GUEST OUTPUT: \"TICK\\n\"' — KVM LAPIC timer output evidence is absent." >&2
             exit 1
           fi
-          guest_line=$(grep -Fx 'GUEST OUTPUT: "TICK\n"' tick-guest.log | head -n 1)
-          result_line=$(grep -F 'test result:' tick-guest.log | tail -n 1 || true)
+          guest_line=$(grep -F 'GUEST OUTPUT: "TICK\n"' tick-guest.log | head -n 1)
+          result_line=$(grep -F 'test result: ok. 1 passed' tick-guest.log | tail -n 1)
           {
             printf '### M1-03 LAPIC timer evidence (%s)\n' "${{ matrix.os }}"
             printf -- '- **OS:** `%s`\n' "${{ matrix.os }}"
@@ -314,19 +338,22 @@ jobs:
             Write-Error "ERROR: cargo test for whp_guest failed with exit code $testExit."
             exit $testExit
           }
-          $logLines = @(Get-Content -Path guest.log)
-          $hasRunning = $logLines | Where-Object { $_.Contains('running 1 test') } | Select-Object -First 1
-          if (-not $hasRunning) {
+          if (-not (Select-String -Path guest.log -Pattern 'running 1 test' -SimpleMatch -CaseSensitive -Quiet)) {
             Write-Error "ERROR: guest.log is missing 'running 1 test' — WHP guest test did not run."
             exit 1
           }
-          $guestLine = $logLines | Where-Object { $_.Trim() -eq 'GUEST OUTPUT: "OK\n"' } | Select-Object -First 1
-          if (-not $guestLine) {
+          $resultMatch = Select-String -Path guest.log -Pattern 'test result: ok. 1 passed' -SimpleMatch -CaseSensitive | Select-Object -Last 1
+          if (-not $resultMatch) {
+            Write-Error "ERROR: guest.log is missing 'test result: ok. 1 passed' — WHP guest test did not pass."
+            exit 1
+          }
+          $guestMatch = Select-String -Path guest.log -Pattern 'GUEST OUTPUT: "OK\n"' -SimpleMatch -CaseSensitive | Select-Object -First 1
+          if (-not $guestMatch) {
             Write-Error 'ERROR: guest.log is missing ''GUEST OUTPUT: "OK\n"'' — WHP guest output evidence is absent.'
             exit 1
           }
-          $resultLine = $logLines | Where-Object { $_.Contains('test result:') } | Select-Object -Last 1
-          $resultText = if ($resultLine) { $resultLine.Trim() } else { 'missing test result line' }
+          $guestText = $guestMatch.Line.Trim()
+          $resultText = $resultMatch.Line.Trim()
           $diagLines = if (Test-Path whp-diag.txt) {
             @(Get-Content -Path whp-diag.txt)
           } else {
@@ -337,7 +364,7 @@ jobs:
             "- **OS:** ``${{ matrix.os }}``"
             "- **Hypervisor Diagnostic:**"
             ($diagLines | ForEach-Object { "  - ``$_``" })
-            "- **Guest Output:** ``$($guestLine.Trim())``"
+            "- **Guest Output:** ``$guestText``"
             "- **Cargo Result:** ``$resultText``"
           ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
       - name: Run 64-bit long-mode COM1 guest test on WHP (M1-01, requires ROMI_REQUIRE_HV=1)
@@ -361,19 +388,22 @@ jobs:
             Write-Error "ERROR: cargo test for long_mode_guest failed with exit code $testExit."
             exit $testExit
           }
-          $logLines = @(Get-Content -Path long-mode-guest.log)
-          $hasRunning = $logLines | Where-Object { $_.Contains('running 1 test') } | Select-Object -First 1
-          if (-not $hasRunning) {
+          if (-not (Select-String -Path long-mode-guest.log -Pattern 'running 1 test' -SimpleMatch -CaseSensitive -Quiet)) {
             Write-Error "ERROR: long-mode-guest.log is missing 'running 1 test' — 64-bit WHP guest test did not run."
             exit 1
           }
-          $guestLine = $logLines | Where-Object { $_.Trim() -eq 'GUEST OUTPUT: "OK64\n"' } | Select-Object -First 1
-          if (-not $guestLine) {
+          $resultMatch = Select-String -Path long-mode-guest.log -Pattern 'test result: ok. 1 passed' -SimpleMatch -CaseSensitive | Select-Object -Last 1
+          if (-not $resultMatch) {
+            Write-Error "ERROR: long-mode-guest.log is missing 'test result: ok. 1 passed' — 64-bit WHP guest test did not pass."
+            exit 1
+          }
+          $guestMatch = Select-String -Path long-mode-guest.log -Pattern 'GUEST OUTPUT: "OK64\n"' -SimpleMatch -CaseSensitive | Select-Object -First 1
+          if (-not $guestMatch) {
             Write-Error 'ERROR: long-mode-guest.log is missing ''GUEST OUTPUT: "OK64\n"'' — 64-bit WHP guest output evidence is absent.'
             exit 1
           }
-          $resultLine = $logLines | Where-Object { $_.Contains('test result:') } | Select-Object -Last 1
-          $resultText = if ($resultLine) { $resultLine.Trim() } else { 'missing test result line' }
+          $guestText = $guestMatch.Line.Trim()
+          $resultText = $resultMatch.Line.Trim()
           $diagLines = if (Test-Path whp-diag.txt) {
             @(Get-Content -Path whp-diag.txt)
           } else {
@@ -384,7 +414,7 @@ jobs:
             "- **OS:** ``${{ matrix.os }}``"
             "- **Hypervisor Diagnostic:**"
             ($diagLines | ForEach-Object { "  - ``$_``" })
-            "- **Guest Output:** ``$($guestLine.Trim())``"
+            "- **Guest Output:** ``$guestText``"
             "- **Cargo Result:** ``$resultText``"
           ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
       - name: Run LSR-polling 16550A UART guest test on WHP (M1-02, requires ROMI_REQUIRE_HV=1)
@@ -408,19 +438,22 @@ jobs:
             Write-Error "ERROR: cargo test for uart_guest failed with exit code $testExit."
             exit $testExit
           }
-          $logLines = @(Get-Content -Path uart-guest.log)
-          $hasRunning = $logLines | Where-Object { $_.Contains('running 1 test') } | Select-Object -First 1
-          if (-not $hasRunning) {
+          if (-not (Select-String -Path uart-guest.log -Pattern 'running 1 test' -SimpleMatch -CaseSensitive -Quiet)) {
             Write-Error "ERROR: uart-guest.log is missing 'running 1 test' — WHP UART guest test did not run."
             exit 1
           }
-          $guestLine = $logLines | Where-Object { $_.Trim() -eq 'GUEST OUTPUT: "UART\n"' } | Select-Object -First 1
-          if (-not $guestLine) {
+          $resultMatch = Select-String -Path uart-guest.log -Pattern 'test result: ok. 1 passed' -SimpleMatch -CaseSensitive | Select-Object -Last 1
+          if (-not $resultMatch) {
+            Write-Error "ERROR: uart-guest.log is missing 'test result: ok. 1 passed' — WHP UART guest test did not pass."
+            exit 1
+          }
+          $guestMatch = Select-String -Path uart-guest.log -Pattern 'GUEST OUTPUT: "UART\n"' -SimpleMatch -CaseSensitive | Select-Object -First 1
+          if (-not $guestMatch) {
             Write-Error 'ERROR: uart-guest.log is missing ''GUEST OUTPUT: "UART\n"'' — WHP UART guest output evidence is absent.'
             exit 1
           }
-          $resultLine = $logLines | Where-Object { $_.Contains('test result:') } | Select-Object -Last 1
-          $resultText = if ($resultLine) { $resultLine.Trim() } else { 'missing test result line' }
+          $guestText = $guestMatch.Line.Trim()
+          $resultText = $resultMatch.Line.Trim()
           $diagLines = if (Test-Path whp-diag.txt) {
             @(Get-Content -Path whp-diag.txt)
           } else {
@@ -431,7 +464,7 @@ jobs:
             "- **OS:** ``${{ matrix.os }}``"
             "- **Hypervisor Diagnostic:**"
             ($diagLines | ForEach-Object { "  - ``$_``" })
-            "- **Guest Output:** ``$($guestLine.Trim())``"
+            "- **Guest Output:** ``$guestText``"
             "- **Cargo Result:** ``$resultText``"
           ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
       - name: Run 64-bit MMIO read/write width guest test on WHP (M1-03, requires ROMI_REQUIRE_HV=1)
@@ -455,19 +488,22 @@ jobs:
             Write-Error "ERROR: cargo test for mmio_guest failed with exit code $testExit."
             exit $testExit
           }
-          $logLines = @(Get-Content -Path mmio-guest.log)
-          $hasRunning = $logLines | Where-Object { $_.Contains('running 1 test') } | Select-Object -First 1
-          if (-not $hasRunning) {
+          if (-not (Select-String -Path mmio-guest.log -Pattern 'running 1 test' -SimpleMatch -CaseSensitive -Quiet)) {
             Write-Error "ERROR: mmio-guest.log is missing 'running 1 test' — WHP MMIO guest test did not run."
             exit 1
           }
-          $guestLine = $logLines | Where-Object { $_.Trim() -eq 'GUEST OUTPUT: "MMIO64\n"' } | Select-Object -First 1
-          if (-not $guestLine) {
+          $resultMatch = Select-String -Path mmio-guest.log -Pattern 'test result: ok. 1 passed' -SimpleMatch -CaseSensitive | Select-Object -Last 1
+          if (-not $resultMatch) {
+            Write-Error "ERROR: mmio-guest.log is missing 'test result: ok. 1 passed' — WHP MMIO guest test did not pass."
+            exit 1
+          }
+          $guestMatch = Select-String -Path mmio-guest.log -Pattern 'GUEST OUTPUT: "MMIO64\n"' -SimpleMatch -CaseSensitive | Select-Object -First 1
+          if (-not $guestMatch) {
             Write-Error 'ERROR: mmio-guest.log is missing ''GUEST OUTPUT: "MMIO64\n"'' — WHP MMIO output evidence is absent.'
             exit 1
           }
-          $resultLine = $logLines | Where-Object { $_.Contains('test result:') } | Select-Object -Last 1
-          $resultText = if ($resultLine) { $resultLine.Trim() } else { 'missing test result line' }
+          $guestText = $guestMatch.Line.Trim()
+          $resultText = $resultMatch.Line.Trim()
           $diagLines = if (Test-Path whp-diag.txt) {
             @(Get-Content -Path whp-diag.txt)
           } else {
@@ -478,7 +514,7 @@ jobs:
             "- **OS:** ``${{ matrix.os }}``"
             "- **Hypervisor Diagnostic:**"
             ($diagLines | ForEach-Object { "  - ``$_``" })
-            "- **Guest Output:** ``$($guestLine.Trim())``"
+            "- **Guest Output:** ``$guestText``"
             "- **Cargo Result:** ``$resultText``"
           ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
       - name: Run UART THRE IRQ4 wakeup guest test on WHP (M1-03, requires ROMI_REQUIRE_HV=1)
@@ -502,19 +538,22 @@ jobs:
             Write-Error "ERROR: cargo test for interrupt_guest (IRQ4) failed with exit code $testExit."
             exit $testExit
           }
-          $logLines = @(Get-Content -Path irq-guest.log)
-          $hasRunning = $logLines | Where-Object { $_.Contains('running 1 test') } | Select-Object -First 1
-          if (-not $hasRunning) {
+          if (-not (Select-String -Path irq-guest.log -Pattern 'running 1 test' -SimpleMatch -CaseSensitive -Quiet)) {
             Write-Error "ERROR: irq-guest.log is missing 'running 1 test' — WHP IRQ4 guest test did not run."
             exit 1
           }
-          $guestLine = $logLines | Where-Object { $_.Trim() -eq 'GUEST OUTPUT: "IRQ\n"' } | Select-Object -First 1
-          if (-not $guestLine) {
+          $resultMatch = Select-String -Path irq-guest.log -Pattern 'test result: ok. 1 passed' -SimpleMatch -CaseSensitive | Select-Object -Last 1
+          if (-not $resultMatch) {
+            Write-Error "ERROR: irq-guest.log is missing 'test result: ok. 1 passed' — WHP IRQ4 guest test did not pass."
+            exit 1
+          }
+          $guestMatch = Select-String -Path irq-guest.log -Pattern 'GUEST OUTPUT: "IRQ\n"' -SimpleMatch -CaseSensitive | Select-Object -First 1
+          if (-not $guestMatch) {
             Write-Error 'ERROR: irq-guest.log is missing ''GUEST OUTPUT: "IRQ\n"'' — WHP IRQ output evidence is absent.'
             exit 1
           }
-          $resultLine = $logLines | Where-Object { $_.Contains('test result:') } | Select-Object -Last 1
-          $resultText = if ($resultLine) { $resultLine.Trim() } else { 'missing test result line' }
+          $guestText = $guestMatch.Line.Trim()
+          $resultText = $resultMatch.Line.Trim()
           $diagLines = if (Test-Path whp-diag.txt) {
             @(Get-Content -Path whp-diag.txt)
           } else {
@@ -525,7 +564,7 @@ jobs:
             "- **OS:** ``${{ matrix.os }}``"
             "- **Hypervisor Diagnostic:**"
             ($diagLines | ForEach-Object { "  - ``$_``" })
-            "- **Guest Output:** ``$($guestLine.Trim())``"
+            "- **Guest Output:** ``$guestText``"
             "- **Cargo Result:** ``$resultText``"
           ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
       - name: Run LAPIC one-shot timer wakeup guest test on WHP (M1-03, requires ROMI_REQUIRE_HV=1)
@@ -549,19 +588,22 @@ jobs:
             Write-Error "ERROR: cargo test for interrupt_guest (LAPIC timer) failed with exit code $testExit."
             exit $testExit
           }
-          $logLines = @(Get-Content -Path tick-guest.log)
-          $hasRunning = $logLines | Where-Object { $_.Contains('running 1 test') } | Select-Object -First 1
-          if (-not $hasRunning) {
+          if (-not (Select-String -Path tick-guest.log -Pattern 'running 1 test' -SimpleMatch -CaseSensitive -Quiet)) {
             Write-Error "ERROR: tick-guest.log is missing 'running 1 test' — WHP LAPIC timer test did not run."
             exit 1
           }
-          $guestLine = $logLines | Where-Object { $_.Trim() -eq 'GUEST OUTPUT: "TICK\n"' } | Select-Object -First 1
-          if (-not $guestLine) {
+          $resultMatch = Select-String -Path tick-guest.log -Pattern 'test result: ok. 1 passed' -SimpleMatch -CaseSensitive | Select-Object -Last 1
+          if (-not $resultMatch) {
+            Write-Error "ERROR: tick-guest.log is missing 'test result: ok. 1 passed' — WHP LAPIC timer test did not pass."
+            exit 1
+          }
+          $guestMatch = Select-String -Path tick-guest.log -Pattern 'GUEST OUTPUT: "TICK\n"' -SimpleMatch -CaseSensitive | Select-Object -First 1
+          if (-not $guestMatch) {
             Write-Error 'ERROR: tick-guest.log is missing ''GUEST OUTPUT: "TICK\n"'' — WHP LAPIC timer output evidence is absent.'
             exit 1
           }
-          $resultLine = $logLines | Where-Object { $_.Contains('test result:') } | Select-Object -Last 1
-          $resultText = if ($resultLine) { $resultLine.Trim() } else { 'missing test result line' }
+          $guestText = $guestMatch.Line.Trim()
+          $resultText = $resultMatch.Line.Trim()
           $diagLines = if (Test-Path whp-diag.txt) {
             @(Get-Content -Path whp-diag.txt)
           } else {
@@ -572,7 +614,7 @@ jobs:
             "- **OS:** ``${{ matrix.os }}``"
             "- **Hypervisor Diagnostic:**"
             ($diagLines | ForEach-Object { "  - ``$_``" })
-            "- **Guest Output:** ``$($guestLine.Trim())``"
+            "- **Guest Output:** ``$guestText``"
             "- **Cargo Result:** ``$resultText``"
           ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
 

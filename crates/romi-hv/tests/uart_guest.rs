@@ -53,5 +53,5 @@ fn uart_lsr_polling_guest_prints_uart_and_halts() {
 
     assert_eq!(serial_out, b"UART\n");
     let out = String::from_utf8_lossy(&serial_out);
-    eprintln!("GUEST OUTPUT: {out:?}");
+    eprintln!("\nGUEST OUTPUT: {out:?}");
 }

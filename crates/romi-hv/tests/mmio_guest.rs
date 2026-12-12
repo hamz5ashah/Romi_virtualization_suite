@@ -53,5 +53,5 @@ fn mmio_read_write_widths_work_on_hypervisor() {
 
     assert_eq!(serial_out, b"MMIO64\n");
     let out = String::from_utf8_lossy(&serial_out);
-    eprintln!("GUEST OUTPUT: {out:?}");
+    eprintln!("\nGUEST OUTPUT: {out:?}");
 }

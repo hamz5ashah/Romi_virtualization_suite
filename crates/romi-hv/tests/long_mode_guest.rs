@@ -52,5 +52,5 @@ fn long_mode_guest_prints_ok64_and_halts() {
     };
 
     let out = String::from_utf8_lossy(&serial_out);
-    eprintln!("GUEST OUTPUT: {out:?}");
+    eprintln!("\nGUEST OUTPUT: {out:?}");
 }

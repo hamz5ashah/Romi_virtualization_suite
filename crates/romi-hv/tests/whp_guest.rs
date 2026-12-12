@@ -31,5 +31,5 @@ fn whp_real_mode_guest_prints_ok_and_halts() {
     let serial_out = assert_real_mode_com1_ok_and_hlt(&hv);
     assert_eq!(serial_out, b"OK\n");
     let out = String::from_utf8_lossy(&serial_out);
-    eprintln!("GUEST OUTPUT: {out:?}");
+    eprintln!("\nGUEST OUTPUT: {out:?}");
 }

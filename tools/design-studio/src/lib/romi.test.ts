@@ -344,10 +344,25 @@ test('CI workflow pins every uses: entry to a 40-char commit SHA, checks /dev/kv
     'SKIPPED:',
     'cargo test --workspace -- --test-threads=1',
     '--test-threads=1',
+    'test result: ok. 1 passed',
+    'Select-String -Path',
+    '-SimpleMatch -CaseSensitive',
     'cargo-deny-action',
     'rustsec/audit-check',
   ]) {
     assert.ok(ci.includes(requiredStep), `Expected ci.yml to include "${requiredStep}"`);
+  }
+  assert.equal(/grep\s+-F[xq]*x/.test(ci), false, 'ci.yml must not anchor GUEST OUTPUT checks with grep -x');
+  assert.equal(/\.Trim\(\)\s*-eq\s*'GUEST OUTPUT:/.test(ci), false, 'ci.yml must not require exact full-line Trim() -eq for GUEST OUTPUT');
+  for (const label of ['OK\\n', 'OK64\\n', 'UART\\n', 'MMIO64\\n', 'IRQ\\n', 'TICK\\n']) {
+    assert.ok(
+      ci.includes(`grep -Fq 'GUEST OUTPUT: "${label}"'`) && ci.includes(`grep -F 'GUEST OUTPUT: "${label}"'`),
+      `ci.yml Ubuntu steps must match GUEST OUTPUT: "${label}" using grep -F substring search`
+    );
+    assert.ok(
+      ci.includes(`-Pattern 'GUEST OUTPUT: "${label}"' -SimpleMatch -CaseSensitive`),
+      `ci.yml Windows steps must match GUEST OUTPUT: "${label}" using Select-String -SimpleMatch`
+    );
   }
 
   const virtProbe = fs.readFileSync(path.join(repoRoot, '.github/workflows/virt-probe.yml'), 'utf8');
@@ -668,8 +683,8 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
     kvmGuestTest.includes('kvm_real_mode_guest_prints_ok_and_halts') &&
       kvmGuestTest.includes('assert_real_mode_com1_ok_and_hlt') &&
       kvmGuestTest.includes('b"OK\\n"') &&
-      kvmGuestTest.includes('GUEST OUTPUT:'),
-    'kvm_guest.rs must verify the shared real-mode COM1 OK\\n payload and GUEST OUTPUT'
+      kvmGuestTest.includes('eprintln!("\\nGUEST OUTPUT:'),
+    'kvm_guest.rs must verify the shared real-mode COM1 OK\\n payload and print GUEST OUTPUT on its own line'
   );
 
   const whpRs = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/src/whp.rs'), 'utf8');
@@ -716,34 +731,34 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
       whpGuestTest.includes('ROMI_REQUIRE_HV') &&
       whpGuestTest.includes('WHvCapabilityCodeHypervisorPresent') &&
       whpGuestTest.includes('eprintln!("SKIPPED:') &&
-      whpGuestTest.includes('eprintln!("GUEST OUTPUT:') &&
+      whpGuestTest.includes('eprintln!("\\nGUEST OUTPUT:') &&
       whpGuestTest.includes('assert_real_mode_com1_ok_and_hlt') &&
       whpGuestTest.includes('b"OK\\n"'),
-    'whp_guest.rs must enforce ROMI_REQUIRE_HV=1, eprintln SKIPPED if allowed, use shared helper, and print GUEST OUTPUT on pass'
+    'whp_guest.rs must enforce ROMI_REQUIRE_HV=1, eprintln SKIPPED if allowed, use shared helper, and print GUEST OUTPUT on its own line'
   );
 
   const longModeGuestTest = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/tests/long_mode_guest.rs'), 'utf8');
   assert.ok(
     longModeGuestTest.includes('assert_long_mode_com1_pio_and_hlt') &&
       longModeGuestTest.includes('ROMI_REQUIRE_HV') &&
-      longModeGuestTest.includes('eprintln!("GUEST OUTPUT:'),
-    'long_mode_guest.rs must run shared assert_long_mode_com1_pio_and_hlt and print GUEST OUTPUT'
+      longModeGuestTest.includes('eprintln!("\\nGUEST OUTPUT:'),
+    'long_mode_guest.rs must run shared assert_long_mode_com1_pio_and_hlt and print GUEST OUTPUT on its own line'
   );
 
   const uartGuestTest = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/tests/uart_guest.rs'), 'utf8');
   assert.ok(
     uartGuestTest.includes('assert_real_mode_uart_lsr_polling_and_hlt') &&
       uartGuestTest.includes('ROMI_REQUIRE_HV') &&
-      uartGuestTest.includes('eprintln!("GUEST OUTPUT:'),
-    'uart_guest.rs must run shared assert_real_mode_uart_lsr_polling_and_hlt and print GUEST OUTPUT'
+      uartGuestTest.includes('eprintln!("\\nGUEST OUTPUT:'),
+    'uart_guest.rs must run shared assert_real_mode_uart_lsr_polling_and_hlt and print GUEST OUTPUT on its own line'
   );
 
   const mmioGuestTest = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/tests/mmio_guest.rs'), 'utf8');
   assert.ok(
     mmioGuestTest.includes('assert_mmio_read_write_widths') &&
       mmioGuestTest.includes('ROMI_REQUIRE_HV') &&
-      mmioGuestTest.includes('eprintln!("GUEST OUTPUT:'),
-    'mmio_guest.rs must run shared assert_mmio_read_write_widths and print GUEST OUTPUT'
+      mmioGuestTest.includes('eprintln!("\\nGUEST OUTPUT:'),
+    'mmio_guest.rs must run shared assert_mmio_read_write_widths and print GUEST OUTPUT on its own line'
   );
 
   const interruptGuestTest = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/tests/interrupt_guest.rs'), 'utf8');
@@ -751,8 +766,8 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
     interruptGuestTest.includes('assert_uart_thre_irq_wakes_hlt_and_prints_irq') &&
       interruptGuestTest.includes('assert_lapic_oneshot_timer_wakes_hlt_and_prints_tick') &&
       interruptGuestTest.includes('ROMI_REQUIRE_HV') &&
-      interruptGuestTest.includes('eprintln!("GUEST OUTPUT:'),
-    'interrupt_guest.rs must run both shared IRQ4 & LAPIC timer tests and print GUEST OUTPUT'
+      interruptGuestTest.includes('eprintln!("\\nGUEST OUTPUT:'),
+    'interrupt_guest.rs must run both shared IRQ4 & LAPIC timer tests and print GUEST OUTPUT on its own line'
   );
 
   const devicesLibRs = fs.readFileSync(path.join(repoRoot, 'crates/romi-devices/src/lib.rs'), 'utf8');

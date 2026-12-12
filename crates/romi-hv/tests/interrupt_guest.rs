@@ -53,7 +53,7 @@ fn uart_thre_irq_wakes_hlt_and_prints_irq() {
 
     assert_eq!(serial_out, b"IRQ\n");
     let out = String::from_utf8_lossy(&serial_out);
-    eprintln!("GUEST OUTPUT: {out:?}");
+    eprintln!("\nGUEST OUTPUT: {out:?}");
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -109,5 +109,5 @@ fn lapic_oneshot_timer_wakes_hlt_and_prints_tick() {
 
     assert_eq!(serial_out, b"TICK\n");
     let out = String::from_utf8_lossy(&serial_out);
-    eprintln!("GUEST OUTPUT: {out:?}");
+    eprintln!("\nGUEST OUTPUT: {out:?}");
 }
