@@ -1260,19 +1260,26 @@ mod tests {
 
     #[test]
     fn backend_failure_includes_errno_name_and_ioctl() {
+        let einval = kvm_backend_err!("KVM_GET_API_VERSION", 22);
         assert_eq!(
-            kvm_backend_err!("KVM_GET_API_VERSION", 22),
+            einval,
             HvError::BackendFailure {
                 code: 22,
                 context: "EINVAL in KVM_GET_API_VERSION",
             }
         );
+        assert!(format!("{einval}").contains("0x00000016"));
+        assert!(format!("{einval:?}").contains("0x00000016"));
+
+        let eacces = kvm_backend_err!("open(/dev/kvm)", 13);
         assert_eq!(
-            kvm_backend_err!("open(/dev/kvm)", 13),
+            eacces,
             HvError::BackendFailure {
                 code: 13,
                 context: "EACCES in open(/dev/kvm)",
             }
         );
+        assert!(format!("{eacces}").contains("0x0000000D"));
+        assert!(format!("{eacces:?}").contains("0x0000000D"));
     }
 }

@@ -342,6 +342,8 @@ test('CI workflow pins every uses: entry to a 40-char commit SHA, checks /dev/kv
     'ROMI_REQUIRE_HV',
     '--nocapture',
     'SKIPPED:',
+    'cargo test --workspace -- --test-threads=1',
+    '--test-threads=1',
     'cargo-deny-action',
     'rustsec/audit-check',
   ]) {
@@ -678,6 +680,12 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
   );
   assert.equal(whpRs.match(/#!?\[allow\(/g)?.length ?? 0, 1, 'whp.rs may only have the top-level #![allow(unsafe_code)]');
   assert.ok(whpRs.includes('SAFETY:'), 'whp.rs must document every unsafe block with a SAFETY comment');
+  const errorRs = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/src/error.rs'), 'utf8');
+  assert.ok(
+    errorRs.includes('0x{hex:08X}') && errorRs.includes('0x{:08X}'),
+    'error.rs must format BackendFailure codes as hex (0x{:08X}) in Display and Debug'
+  );
+
   for (const whpSymbol of [
     'windows_sys',
     'WHvGetCapability',
@@ -694,6 +702,8 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
     'WHvPartitionPropertyCodeLocalApicEmulationMode',
     'WHvX64LocalApicEmulationModeXApic',
     'WHvRunVpExitReasonX64ApicEoi',
+    'ERROR_VID_PARTITION_ALREADY_EXISTS',
+    'lapic_partition_maps_ram_at_zero_and_rejects_apic_page_mapping',
     'decode_mmio_mov',
     'complete_mmio_read',
   ]) {

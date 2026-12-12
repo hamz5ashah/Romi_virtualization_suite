@@ -32,10 +32,48 @@ const HR_WHV_E_UNKNOWN_PROPERTY_CODE: i32 = 0x8037_0302_u32 as i32;
 const HR_WHV_E_UNSUPPORTED_CAPABILITY_CODE: i32 = 0x8037_0303_u32 as i32;
 const HR_WHV_E_PARTITION_PROPERTY_INVALID_CODE: i32 = 0x8037_0304_u32 as i32;
 const HR_WHV_E_GPA_RANGE_NOT_FOUND_CODE: i32 = 0x8037_0305_u32 as i32;
+const HR_WHV_E_VP_ALREADY_EXISTS_CODE: i32 = 0x8037_0306_u32 as i32;
+const HR_WHV_E_VP_DOES_NOT_EXIST_CODE: i32 = 0x8037_0307_u32 as i32;
+const HR_WHV_E_INVALID_VP_STATE_CODE: i32 = 0x8037_0308_u32 as i32;
+const HR_WHV_E_INVALID_VP_REGISTER_NAME_CODE: i32 = 0x8037_0309_u32 as i32;
+const HR_WHV_E_UNSUPPORTED_PROCESSOR_CONFIG_CODE: i32 = 0x8037_0310_u32 as i32;
+const HR_ERROR_VID_PARTITION_ALREADY_EXISTS_CODE: i32 = 0xC037_0008_u32 as i32;
+const HR_ERROR_VID_PARTITION_DOES_NOT_EXIST_CODE: i32 = 0xC037_0009_u32 as i32;
+const HR_ERROR_VID_PARTITION_NAME_NOT_FOUND_CODE: i32 = 0xC037_000A_u32 as i32;
+
+const WHP_LAPIC_MMIO_BASE: u64 = 0xFEE0_0000;
+const WHP_LAPIC_MMIO_END: u64 = 0xFEE0_1000;
 
 const GP_REG_COUNT: usize = 18;
 const SREG_COUNT: usize = 16;
 const NULL_PARTITION: Hypervisor::WHV_PARTITION_HANDLE = 0;
+
+struct WhpLifecycleGuard;
+
+static WHP_PARTITION_LOCK: Mutex<WhpLifecycleGuard> = Mutex::new(WhpLifecycleGuard);
+
+fn whp_lifecycle_lock() -> std::sync::MutexGuard<'static, WhpLifecycleGuard> {
+    WHP_PARTITION_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn validate_whp_lapic_gpa_range(lapic_enabled: bool, guest_addr: u64, size: usize) -> HvResult<()> {
+    if !lapic_enabled {
+        return Ok(());
+    }
+    let size_u64 = u64::try_from(size)
+        .map_err(|_| HvError::InvalidMemoryMapping("memory size overflows u64"))?;
+    let Some(end_addr) = guest_addr.checked_add(size_u64) else {
+        return Err(HvError::InvalidMemoryMapping(
+            "guest physical address range overflows u64",
+        ));
+    };
+    if guest_addr < WHP_LAPIC_MMIO_END && WHP_LAPIC_MMIO_BASE < end_addr {
+        return Err(HvError::InvalidMemoryMapping(
+            "WHP GPA range overlaps reserved local APIC page 0xFEE00000..0xFEE01000",
+        ));
+    }
+    Ok(())
+}
 
 type FnWHvGetCapability = unsafe extern "system" fn(
     Hypervisor::WHV_CAPABILITY_CODE,
@@ -141,6 +179,24 @@ macro_rules! whp_status_context {
                 concat!("WHV_E_PARTITION_PROPERTY_INVALID in ", $op)
             }
             HR_WHV_E_GPA_RANGE_NOT_FOUND_CODE => concat!("WHV_E_GPA_RANGE_NOT_FOUND in ", $op),
+            HR_WHV_E_VP_ALREADY_EXISTS_CODE => concat!("WHV_E_VP_ALREADY_EXISTS in ", $op),
+            HR_WHV_E_VP_DOES_NOT_EXIST_CODE => concat!("WHV_E_VP_DOES_NOT_EXIST in ", $op),
+            HR_WHV_E_INVALID_VP_STATE_CODE => concat!("WHV_E_INVALID_VP_STATE in ", $op),
+            HR_WHV_E_INVALID_VP_REGISTER_NAME_CODE => {
+                concat!("WHV_E_INVALID_VP_REGISTER_NAME in ", $op)
+            }
+            HR_WHV_E_UNSUPPORTED_PROCESSOR_CONFIG_CODE => {
+                concat!("WHV_E_UNSUPPORTED_PROCESSOR_CONFIG in ", $op)
+            }
+            HR_ERROR_VID_PARTITION_ALREADY_EXISTS_CODE => {
+                concat!("ERROR_VID_PARTITION_ALREADY_EXISTS in ", $op)
+            }
+            HR_ERROR_VID_PARTITION_DOES_NOT_EXIST_CODE => {
+                concat!("ERROR_VID_PARTITION_DOES_NOT_EXIST in ", $op)
+            }
+            HR_ERROR_VID_PARTITION_NAME_NOT_FOUND_CODE => {
+                concat!("ERROR_VID_PARTITION_NAME_NOT_FOUND in ", $op)
+            }
             _ => concat!("HRESULT/WIN32 in ", $op),
         }
     };
@@ -515,8 +571,11 @@ impl HvTrait for WhpHypervisor {
 
     fn create_vm_with_config(&self, config: VmConfig) -> HvResult<Self::Vm> {
         let mut partition: Hypervisor::WHV_PARTITION_HANDLE = NULL_PARTITION;
-        // SAFETY: `partition` is writable stack storage receiving the new WHP partition handle.
-        let create_hr = unsafe { (self.api.create_partition)(&mut partition) };
+        let create_hr = {
+            let _lifecycle = whp_lifecycle_lock();
+            // SAFETY: `partition` is writable stack storage receiving the new WHP partition handle.
+            unsafe { (self.api.create_partition)(&mut partition) }
+        };
         if create_hr < 0 {
             return Err(whp_backend_err!("WHvCreatePartition", create_hr));
         }
@@ -534,14 +593,17 @@ impl HvTrait for WhpHypervisor {
         proc_prop.ProcessorCount = 1;
         let prop_size =
             u32::try_from(size_of::<Hypervisor::WHV_PARTITION_PROPERTY>()).unwrap_or(u32::MAX);
-        // SAFETY: `inner.partition` is a newly created WHP partition and `proc_prop` is valid.
-        let prop_hr = unsafe {
-            (inner.api.set_partition_property)(
-                inner.partition,
-                Hypervisor::WHvPartitionPropertyCodeProcessorCount,
-                ptr::from_ref(&proc_prop).cast::<c_void>(),
-                prop_size,
-            )
+        let prop_hr = {
+            let _lifecycle = whp_lifecycle_lock();
+            // SAFETY: `inner.partition` is a newly created WHP partition and `proc_prop` is valid.
+            unsafe {
+                (inner.api.set_partition_property)(
+                    inner.partition,
+                    Hypervisor::WHvPartitionPropertyCodeProcessorCount,
+                    ptr::from_ref(&proc_prop).cast::<c_void>(),
+                    prop_size,
+                )
+            }
         };
         if prop_hr < 0 {
             return Err(whp_backend_err!(
@@ -554,14 +616,17 @@ impl HvTrait for WhpHypervisor {
             // SAFETY: `WHV_PARTITION_PROPERTY` is a POD union safely initialized via `zeroed()`.
             let mut apic_prop: Hypervisor::WHV_PARTITION_PROPERTY = unsafe { zeroed() };
             apic_prop.LocalApicEmulationMode = Hypervisor::WHvX64LocalApicEmulationModeXApic;
-            // SAFETY: `LocalApicEmulationMode` must be set prior to `WHvSetupPartition`.
-            let apic_hr = unsafe {
-                (inner.api.set_partition_property)(
-                    inner.partition,
-                    Hypervisor::WHvPartitionPropertyCodeLocalApicEmulationMode,
-                    ptr::from_ref(&apic_prop).cast::<c_void>(),
-                    prop_size,
-                )
+            let apic_hr = {
+                let _lifecycle = whp_lifecycle_lock();
+                // SAFETY: `LocalApicEmulationMode` must be set prior to `WHvSetupPartition`.
+                unsafe {
+                    (inner.api.set_partition_property)(
+                        inner.partition,
+                        Hypervisor::WHvPartitionPropertyCodeLocalApicEmulationMode,
+                        ptr::from_ref(&apic_prop).cast::<c_void>(),
+                        prop_size,
+                    )
+                }
             };
             if apic_hr < 0 {
                 return Err(whp_backend_err!(
@@ -571,8 +636,11 @@ impl HvTrait for WhpHypervisor {
             }
         }
 
-        // SAFETY: Partition properties were set on `inner.partition`; `WHvSetupPartition` finalizes it.
-        let setup_hr = unsafe { (inner.api.setup_partition)(inner.partition) };
+        let setup_hr = {
+            let _lifecycle = whp_lifecycle_lock();
+            // SAFETY: Partition properties were set on `inner.partition`; `WHvSetupPartition` finalizes it.
+            unsafe { (inner.api.setup_partition)(inner.partition) }
+        };
         if setup_hr < 0 {
             return Err(whp_backend_err!("WHvSetupPartition", setup_hr));
         }
@@ -601,6 +669,11 @@ struct WhpPartitionInner {
 impl Drop for WhpPartitionInner {
     fn drop(&mut self) {
         if self.partition != NULL_PARTITION {
+            let _lifecycle = whp_lifecycle_lock();
+            for &vp_id in &self.vcpu_ids {
+                // SAFETY: `self.partition` is still open and `vp_id` has not yet been deleted.
+                let _ = unsafe { (self.api.delete_vp)(self.partition, vp_id) };
+            }
             for mapped in self.slots.values() {
                 if let Ok(size_u64) = u64::try_from(mapped.region.size) {
                     // SAFETY: `self.partition` is still open and this slot was previously mapped.
@@ -613,11 +686,7 @@ impl Drop for WhpPartitionInner {
                     };
                 }
             }
-            for &vp_id in &self.vcpu_ids {
-                // SAFETY: `self.partition` is still open and `vp_id` has not yet been deleted.
-                let _ = unsafe { (self.api.delete_vp)(self.partition, vp_id) };
-            }
-            // SAFETY: All mapped slots and vCPUs were torn down above; `self.partition` is non-null.
+            // SAFETY: All vCPUs and mapped slots were torn down above; `self.partition` is non-null.
             unsafe {
                 (self.api.delete_partition)(self.partition);
             }
@@ -673,6 +742,7 @@ impl VirtualMachine for WhpVm {
             perms,
         };
         validate_mapping(&existing, &candidate)?;
+        validate_whp_lapic_gpa_range(guard.lapic_enabled, guest_addr, size)?;
 
         let mut flags: Hypervisor::WHV_MAP_GPA_RANGE_FLAGS = 0;
         if perms.read {
@@ -686,10 +756,13 @@ impl VirtualMachine for WhpVm {
         }
 
         let source_ptr = userspace_addr as *const c_void;
-        // SAFETY: `guard.partition` is configured, `source_ptr` is page-aligned host RAM of length
-        // `size_u64`, and `_backing` stays retained inside `guard.slots` until unmap or drop.
-        let hr = unsafe {
-            (guard.api.map_gpa_range)(guard.partition, source_ptr, guest_addr, size_u64, flags)
+        let hr = {
+            let _lifecycle = whp_lifecycle_lock();
+            // SAFETY: `guard.partition` is configured, `source_ptr` is page-aligned host RAM of length
+            // `size_u64`, and `_backing` stays retained inside `guard.slots` until unmap or drop.
+            unsafe {
+                (guard.api.map_gpa_range)(guard.partition, source_ptr, guest_addr, size_u64, flags)
+            }
         };
         if hr < 0 {
             return Err(whp_backend_err!("WHvMapGpaRange", hr));
@@ -714,8 +787,11 @@ impl VirtualMachine for WhpVm {
             .map_err(|_| HvError::InvalidMemoryMapping("memory size overflows u64"))?;
         let guest_addr = existing.region.guest_addr;
 
-        // SAFETY: `guard.partition` is configured and `[guest_addr..guest_addr+size_u64]` is mapped.
-        let hr = unsafe { (guard.api.unmap_gpa_range)(guard.partition, guest_addr, size_u64) };
+        let hr = {
+            let _lifecycle = whp_lifecycle_lock();
+            // SAFETY: `guard.partition` is configured and `[guest_addr..guest_addr+size_u64]` is mapped.
+            unsafe { (guard.api.unmap_gpa_range)(guard.partition, guest_addr, size_u64) }
+        };
         if hr < 0 {
             return Err(whp_backend_err!("WHvUnmapGpaRange", hr));
         }
@@ -730,8 +806,11 @@ impl VirtualMachine for WhpVm {
             return Err(HvError::VcpuAlreadyExists(id));
         }
 
-        // SAFETY: `guard.partition` is finalized via `WHvSetupPartition` and `id` is unique.
-        let hr = unsafe { (guard.api.create_vp)(guard.partition, id, 0) };
+        let hr = {
+            let _lifecycle = whp_lifecycle_lock();
+            // SAFETY: `guard.partition` is finalized via `WHvSetupPartition` and `id` is unique.
+            unsafe { (guard.api.create_vp)(guard.partition, id, 0) }
+        };
         if hr < 0 {
             return Err(whp_backend_err!("WHvCreateVirtualProcessor", hr));
         }
@@ -775,6 +854,7 @@ impl Drop for WhpVcpu {
     fn drop(&mut self) {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if guard.partition != NULL_PARTITION && guard.vcpu_ids.remove(&self.id) {
+            let _lifecycle = whp_lifecycle_lock();
             // SAFETY: `guard.partition` is live and `self.id` was tracked in `guard.vcpu_ids`.
             unsafe {
                 (guard.api.delete_vp)(guard.partition, self.id);
@@ -1191,19 +1271,107 @@ mod tests {
 
     #[test]
     fn backend_failure_includes_call_name_and_code() {
+        let mod_err = whp_backend_err!("LoadLibraryW(WinHvPlatform.dll)", 126);
         assert_eq!(
-            whp_backend_err!("LoadLibraryW(WinHvPlatform.dll)", 126),
+            mod_err,
             HvError::BackendFailure {
                 code: 126,
                 context: "ERROR_MOD_NOT_FOUND in LoadLibraryW(WinHvPlatform.dll)",
             }
         );
+        assert!(format!("{mod_err}").contains("0x0000007E"));
+
+        let access_err = whp_backend_err!("WHvCreatePartition", HR_E_ACCESSDENIED_CODE);
         assert_eq!(
-            whp_backend_err!("WHvCreatePartition", HR_E_ACCESSDENIED_CODE),
+            access_err,
             HvError::BackendFailure {
                 code: HR_E_ACCESSDENIED_CODE,
                 context: "E_ACCESSDENIED in WHvCreatePartition",
             }
+        );
+        assert!(format!("{access_err}").contains("0x80070005"));
+        assert!(format!("{access_err:?}").contains("0x80070005"));
+
+        let vid_err = whp_backend_err!(
+            "WHvMapGpaRange",
+            HR_ERROR_VID_PARTITION_ALREADY_EXISTS_CODE
+        );
+        assert_eq!(
+            vid_err,
+            HvError::BackendFailure {
+                code: HR_ERROR_VID_PARTITION_ALREADY_EXISTS_CODE,
+                context: "ERROR_VID_PARTITION_ALREADY_EXISTS in WHvMapGpaRange",
+            }
+        );
+        assert!(format!("{vid_err}").contains("0xC0370008"));
+        assert!(format!("{vid_err:?}").contains("0xC0370008"));
+    }
+
+    #[test]
+    fn lapic_gpa_validation_rejects_apic_page_when_enabled() {
+        assert_eq!(validate_whp_lapic_gpa_range(true, 0x0000, 0x9000), Ok(()));
+        assert_eq!(
+            validate_whp_lapic_gpa_range(true, 0xFEC0_0000, 0x1000),
+            Ok(())
+        );
+        assert_eq!(
+            validate_whp_lapic_gpa_range(false, 0xFEE0_0000, 0x1000),
+            Ok(())
+        );
+        assert_eq!(
+            validate_whp_lapic_gpa_range(true, 0xFEE0_0000, 0x1000),
+            Err(HvError::InvalidMemoryMapping(
+                "WHP GPA range overlaps reserved local APIC page 0xFEE00000..0xFEE01000",
+            ))
+        );
+        assert_eq!(
+            validate_whp_lapic_gpa_range(true, 0xFEDF_F000, 0x2000),
+            Err(HvError::InvalidMemoryMapping(
+                "WHP GPA range overlaps reserved local APIC page 0xFEE00000..0xFEE01000",
+            ))
+        );
+    }
+
+    #[test]
+    fn lapic_partition_maps_ram_at_zero_and_rejects_apic_page_mapping() {
+        let require_hv = std::env::var("ROMI_REQUIRE_HV").as_deref() == Ok("1");
+        match WhpHypervisor::probe_hypervisor_present() {
+            Ok(true) => {}
+            Ok(false) => {
+                let reason = "WHvGetCapability(WHvCapabilityCodeHypervisorPresent) reported false";
+                if require_hv {
+                    panic!("ROMI_REQUIRE_HV=1 set, but WHP is unavailable: {reason}");
+                }
+                eprintln!("SKIPPED: WHP not available on windows-2025 runner ({reason})");
+                return;
+            }
+            Err(err) => {
+                if require_hv {
+                    panic!("ROMI_REQUIRE_HV=1 set, but WHP is unavailable: {err}");
+                }
+                eprintln!("SKIPPED: WHP not available on windows-2025 runner ({err})");
+                return;
+            }
+        }
+
+        let hv = WhpHypervisor::open().expect("open WHP backend");
+        let mut vm = hv
+            .create_vm_with_config(VmConfig::with_lapic())
+            .expect("create WHP partition with LAPIC emulation");
+
+        let ram_page = HostMemory::new_zeroed(PAGE_SIZE).expect("allocate 4 KiB RAM page");
+        assert_eq!(
+            vm.map_memory(0, 0x0000, ram_page, MemoryPermissions::READ_WRITE_EXEC),
+            Ok(())
+        );
+
+        let apic_page = HostMemory::new_zeroed(PAGE_SIZE).expect("allocate 4 KiB APIC test page");
+        let apic_res = vm.map_memory(1, WHP_LAPIC_MMIO_BASE, apic_page, MemoryPermissions::READ_WRITE);
+        assert_eq!(
+            apic_res,
+            Err(HvError::InvalidMemoryMapping(
+                "WHP GPA range overlaps reserved local APIC page 0xFEE00000..0xFEE01000",
+            ))
         );
     }
 

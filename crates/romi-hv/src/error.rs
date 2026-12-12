@@ -6,7 +6,7 @@ use std::fmt;
 pub type HvResult<T> = Result<T, HvError>;
 
 /// Errors returned by the `romi-hv` hypervisor abstraction layer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum HvError {
     /// Guest memory mapping parameters are invalid (e.g., zero length or address overflow).
     InvalidMemoryMapping(&'static str),
@@ -56,6 +56,99 @@ pub enum HvError {
     },
 }
 
+fn code_as_u32(code: i32) -> u32 {
+    u32::from_ne_bytes(code.to_ne_bytes())
+}
+
+impl fmt::Debug for HvError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidMemoryMapping(msg) => {
+                f.debug_tuple("InvalidMemoryMapping").field(msg).finish()
+            }
+            Self::SlotAlreadyMapped(slot) => f.debug_tuple("SlotAlreadyMapped").field(slot).finish(),
+            Self::SlotNotMapped(slot) => f.debug_tuple("SlotNotMapped").field(slot).finish(),
+            Self::MemoryOverlap { guest_addr, size } => f
+                .debug_struct("MemoryOverlap")
+                .field("guest_addr", &format_args!("0x{guest_addr:x}"))
+                .field("size", size)
+                .finish(),
+            Self::VcpuAlreadyExists(id) => f.debug_tuple("VcpuAlreadyExists").field(id).finish(),
+            Self::VcpuNotFound(id) => f.debug_tuple("VcpuNotFound").field(id).finish(),
+            Self::MemoryAccessOutOfBounds { addr, size } => f
+                .debug_struct("MemoryAccessOutOfBounds")
+                .field("addr", &format_args!("0x{addr:x}"))
+                .field("size", size)
+                .finish(),
+            Self::PermissionDenied { addr, access } => f
+                .debug_struct("PermissionDenied")
+                .field("addr", &format_args!("0x{addr:x}"))
+                .field("access", access)
+                .finish(),
+            Self::NotImplemented { marker, detail } => f
+                .debug_struct("NotImplemented")
+                .field("marker", marker)
+                .field("detail", detail)
+                .finish(),
+            Self::UnsupportedApiVersion { found, expected } => f
+                .debug_struct("UnsupportedApiVersion")
+                .field("found", found)
+                .field("expected", expected)
+                .finish(),
+            Self::BackendFailure { code, context } => f
+                .debug_struct("BackendFailure")
+                .field(
+                    "code",
+                    &format_args!("0x{:08X} ({code})", code_as_u32(*code)),
+                )
+                .field("context", context)
+                .finish(),
+            Self::InvalidSpecialRegs {
+                code,
+                context,
+                cr0,
+                cr3,
+                cr4,
+                efer,
+                cs_l,
+            } => f
+                .debug_struct("InvalidSpecialRegs")
+                .field(
+                    "code",
+                    &format_args!("0x{:08X} ({code})", code_as_u32(*code)),
+                )
+                .field("context", context)
+                .field("cr0", &format_args!("0x{cr0:016x}"))
+                .field("cr3", &format_args!("0x{cr3:016x}"))
+                .field("cr4", &format_args!("0x{cr4:016x}"))
+                .field("efer", &format_args!("0x{efer:016x}"))
+                .field("cs_l", cs_l)
+                .finish(),
+            Self::FailEntry {
+                hardware_entry_failure_reason,
+                cpu,
+            } => f
+                .debug_struct("FailEntry")
+                .field(
+                    "hardware_entry_failure_reason",
+                    &format_args!("0x{hardware_entry_failure_reason:016x}"),
+                )
+                .field("cpu", cpu)
+                .finish(),
+            Self::InternalError {
+                suberror,
+                ndata,
+                data,
+            } => f
+                .debug_struct("InternalError")
+                .field("suberror", suberror)
+                .field("ndata", ndata)
+                .field("data", data)
+                .finish(),
+        }
+    }
+}
+
 impl fmt::Display for HvError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -89,7 +182,8 @@ impl fmt::Display for HvError {
                 )
             }
             Self::BackendFailure { code, context } => {
-                write!(f, "hypervisor backend error ({code}) in {context}")
+                let hex = code_as_u32(*code);
+                write!(f, "hypervisor backend error (0x{hex:08X} / {code}) in {context}")
             }
             Self::InvalidSpecialRegs {
                 code,
@@ -100,9 +194,10 @@ impl fmt::Display for HvError {
                 efer,
                 cs_l,
             } => {
+                let hex = code_as_u32(*code);
                 write!(
                     f,
-                    "hypervisor special-regs error ({code}) in {context}: \
+                    "hypervisor special-regs error (0x{hex:08X} / {code}) in {context}: \
                      cr0=0x{cr0:016x}, cr3=0x{cr3:016x}, cr4=0x{cr4:016x}, \
                      efer=0x{efer:016x}, cs.l={cs_l}"
                 )
@@ -141,3 +236,28 @@ impl fmt::Display for HvError {
 }
 
 impl std::error::Error for HvError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backend_failure_formats_hex_in_display_and_debug() {
+        let err = HvError::BackendFailure {
+            code: 0xC037_0008_u32 as i32,
+            context: "ERROR_VID_PARTITION_ALREADY_EXISTS in WHvMapGpaRange",
+        };
+        assert_eq!(
+            format!("{err}"),
+            "hypervisor backend error (0xC0370008 / -1070137336) in ERROR_VID_PARTITION_ALREADY_EXISTS in WHvMapGpaRange"
+        );
+        assert!(format!("{err:?}").contains("0xC0370008"));
+
+        let einval = HvError::BackendFailure {
+            code: 22,
+            context: "EINVAL in KVM_CREATE_VM",
+        };
+        assert!(format!("{einval}").contains("0x00000016"));
+        assert!(format!("{einval:?}").contains("0x00000016"));
+    }
+}

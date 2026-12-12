@@ -51,7 +51,7 @@ jobs:
       - name: Build workspace
         run: cargo build --workspace --all-targets
       - name: Run workspace unit & conformance tests
-        run: cargo test --workspace
+        run: cargo test --workspace -- --test-threads=1
       - name: Diagnose and ensure /dev/kvm permissions on Ubuntu
         if: matrix.os == 'ubuntu-24.04'
         run: |
@@ -186,7 +186,7 @@ jobs:
         run: |
           set -o pipefail
           if [ -e /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
-            cargo test -p romi-hv --test interrupt_guest -- --exact uart_thre_irq_wakes_hlt_and_prints_irq --nocapture 2>&1 | tee irq-guest.log
+            cargo test -p romi-hv --test interrupt_guest -- --exact uart_thre_irq_wakes_hlt_and_prints_irq --test-threads=1 --nocapture 2>&1 | tee irq-guest.log
           else
             echo "SKIPPED: /dev/kvm does not exist or is not rw on ubuntu-24.04; M1-03 IRQ cannot run." | tee irq-guest.log
             exit 1
@@ -214,7 +214,7 @@ jobs:
         run: |
           set -o pipefail
           if [ -e /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
-            cargo test -p romi-hv --test interrupt_guest -- --exact lapic_oneshot_timer_wakes_hlt_and_prints_tick --nocapture 2>&1 | tee tick-guest.log
+            cargo test -p romi-hv --test interrupt_guest -- --exact lapic_oneshot_timer_wakes_hlt_and_prints_tick --test-threads=1 --nocapture 2>&1 | tee tick-guest.log
           else
             echo "SKIPPED: /dev/kvm does not exist or is not rw on ubuntu-24.04; M1-03 timer cannot run." | tee tick-guest.log
             exit 1
@@ -488,7 +488,7 @@ jobs:
           ROMI_REQUIRE_HV: "1"
         run: |
           $ErrorActionPreference = 'Continue'
-          cargo test -p romi-hv --test interrupt_guest -- --exact uart_thre_irq_wakes_hlt_and_prints_irq --nocapture 2>&1 |
+          cargo test -p romi-hv --test interrupt_guest -- --exact uart_thre_irq_wakes_hlt_and_prints_irq --test-threads=1 --nocapture 2>&1 |
             ForEach-Object {
               if ($_ -is [System.Management.Automation.ErrorRecord]) {
                 $_.ToString()
@@ -535,7 +535,7 @@ jobs:
           ROMI_REQUIRE_HV: "1"
         run: |
           $ErrorActionPreference = 'Continue'
-          cargo test -p romi-hv --test interrupt_guest -- --exact lapic_oneshot_timer_wakes_hlt_and_prints_tick --nocapture 2>&1 |
+          cargo test -p romi-hv --test interrupt_guest -- --exact lapic_oneshot_timer_wakes_hlt_and_prints_tick --test-threads=1 --nocapture 2>&1 |
             ForEach-Object {
               if ($_ -is [System.Management.Automation.ErrorRecord]) {
                 $_.ToString()
