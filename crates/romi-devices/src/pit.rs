@@ -581,9 +581,8 @@ impl PortIoDevice for Pit8254 {
                     }
                 }
                 3 => {
-                    if self.write_control(b) {
-                        notify_ch0 = true;
-                    }
+                    let changed = self.write_control(b);
+                    notify_ch0 |= changed;
                 }
                 _ => {}
             }
