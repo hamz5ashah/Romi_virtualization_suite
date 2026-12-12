@@ -1619,6 +1619,8 @@ mod tests {
         let formatted = format_recent_exits(&ring);
         assert!(!formatted.contains("value=0x00000004"));
         assert!(formatted.contains("PioOut port=0x03f8 size=1 value=0x00000005"));
-        assert!(formatted.contains("MmioRead addr=0x00000000fec00010 size=4 value=0x00000000deadbeef"));
+        assert!(
+            formatted.contains("MmioRead addr=0x00000000fec00010 size=4 value=0x00000000deadbeef")
+        );
     }
 }

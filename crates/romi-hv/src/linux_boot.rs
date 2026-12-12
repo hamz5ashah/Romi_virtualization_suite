@@ -551,8 +551,7 @@ pub fn prepare_linux_boot(
     }
 
     let initrd_addr = align_up_u64(kernel_init_end, 4096);
-    let Some(initrd_end) =
-        initrd_addr.checked_add(u64::try_from(initrd.len()).unwrap_or(u64::MAX))
+    let Some(initrd_end) = initrd_addr.checked_add(u64::try_from(initrd.len()).unwrap_or(u64::MAX))
     else {
         return Err(HvError::InvalidKernelImage(format!(
             "initrd placement overflows u64; {}",
@@ -808,7 +807,10 @@ mod tests {
         // Verify code32_start points to kernel_load_addr per 64-bit boot protocol.
         let mut code32 = [0_u8; 4];
         prep.memory
-            .read_at(BOOT_PARAMS_ADDR as usize + HDR_CODE32_START_OFF, &mut code32)
+            .read_at(
+                BOOT_PARAMS_ADDR as usize + HDR_CODE32_START_OFF,
+                &mut code32,
+            )
             .unwrap();
         assert_eq!(u32::from_le_bytes(code32) as u64, prep.kernel_load_addr);
     }
@@ -883,17 +885,22 @@ mod tests {
             .copy_from_slice(&0x3F00_0000_u64.to_le_bytes());
         non_reloc_oob[HDR_INIT_SIZE_OFF..HDR_INIT_SIZE_OFF + 4]
             .copy_from_slice(&0x0400_0000_u32.to_le_bytes());
-        let err_oob = prepare_linux_boot(&non_reloc_oob, &[], PINNED_CMDLINE, SpecialRegs::default())
-            .expect_err("non-relocatable exceeding 1 GiB");
+        let err_oob =
+            prepare_linux_boot(&non_reloc_oob, &[], PINNED_CMDLINE, SpecialRegs::default())
+                .expect_err("non-relocatable exceeding 1 GiB");
         assert_one_line_header_dump(&err_oob);
 
         let initrd = vec![0_u8; 4096];
         let mut small_initrd_max = valid;
         small_initrd_max[HDR_INITRD_ADDR_MAX_OFF..HDR_INITRD_ADDR_MAX_OFF + 4]
             .copy_from_slice(&0x0010_0000_u32.to_le_bytes());
-        let err_initrd =
-            prepare_linux_boot(&small_initrd_max, &initrd, PINNED_CMDLINE, SpecialRegs::default())
-                .expect_err("initrd exceeding initrd_addr_max");
+        let err_initrd = prepare_linux_boot(
+            &small_initrd_max,
+            &initrd,
+            PINNED_CMDLINE,
+            SpecialRegs::default(),
+        )
+        .expect_err("initrd exceeding initrd_addr_max");
         assert_one_line_header_dump(&err_initrd);
     }
 }
