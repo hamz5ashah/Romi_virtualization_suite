@@ -91,9 +91,8 @@ struct WhpInterruptControl {
     vector: u32,
 }
 
-const _: () = assert!(
-    size_of::<WhpInterruptControl>() == size_of::<Hypervisor::WHV_INTERRUPT_CONTROL>()
-);
+const _: () =
+    assert!(size_of::<WhpInterruptControl>() == size_of::<Hypervisor::WHV_INTERRUPT_CONTROL>());
 
 impl WhpInterruptControl {
     fn from_message(msg: InterruptMessage) -> Self {

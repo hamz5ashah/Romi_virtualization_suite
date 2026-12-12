@@ -569,7 +569,12 @@ mod tests {
         );
         // 64-bit sign-extended mov qword ptr [rdi], -4 -> 48 C7 07 FC FF FF FF
         assert_eq!(
-            decode_mmio_mov(&[0x48, 0xC7, 0x07, 0xFC, 0xFF, 0xFF, 0xFF], true, false, &regs),
+            decode_mmio_mov(
+                &[0x48, 0xC7, 0x07, 0xFC, 0xFF, 0xFF, 0xFF],
+                true,
+                false,
+                &regs
+            ),
             Ok(MmioDecodedOp::Write {
                 value: (-4_i64) as u64,
                 size: 8,

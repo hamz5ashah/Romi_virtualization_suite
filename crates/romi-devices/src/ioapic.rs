@@ -171,7 +171,8 @@ impl Ioapic {
             IOAPIC_REG_ID => self.id & 0x0F00_0000,
             IOAPIC_REG_VER => IOAPIC_VERSION_VALUE,
             IOAPIC_REG_ARB => 0,
-            r if (IOAPIC_REG_REDTBL_BASE..IOAPIC_REG_REDTBL_BASE + (IOAPIC_NUM_PINS as u32) * 2)
+            r if (IOAPIC_REG_REDTBL_BASE
+                ..IOAPIC_REG_REDTBL_BASE + (IOAPIC_NUM_PINS as u32) * 2)
                 .contains(&r) =>
             {
                 let idx = (r - IOAPIC_REG_REDTBL_BASE) as usize;
@@ -195,7 +196,8 @@ impl Ioapic {
             IOAPIC_REG_VER | IOAPIC_REG_ARB => {
                 // Version and Arbitration ID are read-only in Intel 82093AA.
             }
-            r if (IOAPIC_REG_REDTBL_BASE..IOAPIC_REG_REDTBL_BASE + (IOAPIC_NUM_PINS as u32) * 2)
+            r if (IOAPIC_REG_REDTBL_BASE
+                ..IOAPIC_REG_REDTBL_BASE + (IOAPIC_NUM_PINS as u32) * 2)
                 .contains(&r) =>
             {
                 let idx = (r - IOAPIC_REG_REDTBL_BASE) as usize;

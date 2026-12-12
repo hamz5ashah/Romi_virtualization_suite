@@ -14,7 +14,9 @@ use crate::error::{HvError, HvResult};
 use crate::memory::{validate_mapping, HostMemory, MemoryPermissions, MemoryRegion};
 use crate::mmio_decode::{apply_mmio_read_to_regs, GpReg};
 use crate::regs::{SpecialRegs, StandardRegs};
-use crate::traits::{Hypervisor, InterruptMessage, IoDirection, Vcpu, VirtualMachine, VmConfig, VmExit};
+use crate::traits::{
+    Hypervisor, InterruptMessage, IoDirection, Vcpu, VirtualMachine, VmConfig, VmExit,
+};
 
 const LAPIC_BASE: u64 = 0xFEE0_0000;
 const LAPIC_END: u64 = 0xFEE0_1000;
@@ -258,11 +260,12 @@ impl MockVcpu {
                 return Ok(false);
             };
             if addr >= mapped.region.guest_addr && access_end <= end {
-                let offset = usize::try_from(addr - mapped.region.guest_addr)
-                    .map_err(|_| HvError::MemoryAccessOutOfBounds {
+                let offset = usize::try_from(addr - mapped.region.guest_addr).map_err(|_| {
+                    HvError::MemoryAccessOutOfBounds {
                         addr,
                         size: out.len(),
-                    })?;
+                    }
+                })?;
                 mapped.backing.read_at(offset, out)?;
                 return Ok(true);
             }
@@ -286,11 +289,12 @@ impl MockVcpu {
                         access: "write",
                     });
                 }
-                let offset = usize::try_from(addr - mapped.region.guest_addr)
-                    .map_err(|_| HvError::MemoryAccessOutOfBounds {
+                let offset = usize::try_from(addr - mapped.region.guest_addr).map_err(|_| {
+                    HvError::MemoryAccessOutOfBounds {
                         addr,
                         size: data.len(),
-                    })?;
+                    }
+                })?;
                 mapped.backing.write_at(offset, data)?;
                 return Ok(true);
             }
@@ -350,7 +354,11 @@ impl MockVcpu {
     }
 
     fn handle_lapic_mmio_write(&mut self, gpa: u64, value: u32) -> bool {
-        let lapic_enabled = self.state.lock().unwrap_or_else(|e| e.into_inner()).lapic_enabled;
+        let lapic_enabled = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .lapic_enabled;
         if !lapic_enabled || !(LAPIC_BASE..LAPIC_END).contains(&gpa) {
             return false;
         }
@@ -371,7 +379,11 @@ impl MockVcpu {
     }
 
     fn handle_lapic_mmio_read(&self, gpa: u64) -> Option<u32> {
-        let lapic_enabled = self.state.lock().unwrap_or_else(|e| e.into_inner()).lapic_enabled;
+        let lapic_enabled = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .lapic_enabled;
         if !lapic_enabled || !(LAPIC_BASE..LAPIC_END).contains(&gpa) {
             return None;
         }
@@ -524,7 +536,8 @@ impl MockVcpu {
         let handler_lo = u64::from(u16::from_le_bytes([gate[0], gate[1]]));
         let gate_sel = u16::from_le_bytes([gate[2], gate[3]]);
         let handler_mid = u64::from(u16::from_le_bytes([gate[6], gate[7]])) << 16;
-        let handler_hi = u64::from(u32::from_le_bytes([gate[8], gate[9], gate[10], gate[11]])) << 32;
+        let handler_hi =
+            u64::from(u32::from_le_bytes([gate[8], gate[9], gate[10], gate[11]])) << 32;
         let handler = handler_lo | handler_mid | handler_hi;
 
         let old_rsp = self.regs.rsp;
@@ -724,7 +737,9 @@ impl Vcpu for MockVcpu {
                             detail: "mock supports 0x80 /7 memory compare only",
                         });
                     }
-                    let Some(gpa) = self.decode_mem_ea(long_mode, linear_rip, &mut pos, modrm, rex_b)? else {
+                    let Some(gpa) =
+                        self.decode_mem_ea(long_mode, linear_rip, &mut pos, modrm, rex_b)?
+                    else {
                         return Ok(VmExit::Shutdown);
                     };
                     let Some(imm) = self.fetch_u8(linear_rip.wrapping_add(pos))? else {
@@ -844,7 +859,9 @@ impl Vcpu for MockVcpu {
                         continue;
                     }
 
-                    let Some(gpa) = self.decode_mem_ea(long_mode, linear_rip, &mut pos, modrm, rex_b)? else {
+                    let Some(gpa) =
+                        self.decode_mem_ea(long_mode, linear_rip, &mut pos, modrm, rex_b)?
+                    else {
                         return Ok(VmExit::Shutdown);
                     };
                     self.regs.rip = self.regs.rip.wrapping_add(pos);
@@ -885,7 +902,9 @@ impl Vcpu for MockVcpu {
                         continue;
                     }
 
-                    let Some(gpa) = self.decode_mem_ea(long_mode, linear_rip, &mut pos, modrm, rex_b)? else {
+                    let Some(gpa) =
+                        self.decode_mem_ea(long_mode, linear_rip, &mut pos, modrm, rex_b)?
+                    else {
                         return Ok(VmExit::Shutdown);
                     };
                     self.regs.rip = self.regs.rip.wrapping_add(pos);
@@ -930,7 +949,9 @@ impl Vcpu for MockVcpu {
                             detail: "mock supports C6/C7 /0 memory operand only",
                         });
                     }
-                    let Some(gpa) = self.decode_mem_ea(long_mode, linear_rip, &mut pos, modrm, rex_b)? else {
+                    let Some(gpa) =
+                        self.decode_mem_ea(long_mode, linear_rip, &mut pos, modrm, rex_b)?
+                    else {
                         return Ok(VmExit::Shutdown);
                     };
                     let size = if op == 0xC6 { 1 } else { word_size };

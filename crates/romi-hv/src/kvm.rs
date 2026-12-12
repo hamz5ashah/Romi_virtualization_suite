@@ -11,7 +11,9 @@ use crate::error::{HvError, HvResult};
 use crate::memory::{validate_mapping, HostMemory, MemoryPermissions, MemoryRegion};
 pub use crate::regs::check_sregs_kernel_rules;
 use crate::regs::{DescriptorTable, SegmentReg, SpecialRegs, StandardRegs};
-use crate::traits::{Hypervisor, InterruptMessage, IoDirection, Vcpu, VirtualMachine, VmConfig, VmExit};
+use crate::traits::{
+    Hypervisor, InterruptMessage, IoDirection, Vcpu, VirtualMachine, VmConfig, VmExit,
+};
 
 const PAGE_SIZE: usize = 4096;
 const KVM_API_VERSION: c_int = 12;

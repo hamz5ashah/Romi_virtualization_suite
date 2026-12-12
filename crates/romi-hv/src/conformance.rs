@@ -734,8 +734,7 @@ pub fn assert_mmio_read_write_widths<H: Hypervisor>(hv: &H) -> Vec<u8> {
                 ..
             } => {
                 let value = mmio_bus.read(addr, size);
-                vcpu.complete_mmio_read(value)
-                    .expect("complete MMIO read");
+                vcpu.complete_mmio_read(value).expect("complete MMIO read");
             }
             VmExit::Pio {
                 direction: IoDirection::Out,
@@ -858,7 +857,8 @@ pub fn assert_uart_thre_irq_wakes_hlt_and_prints_irq<H: Hypervisor>(hv: &H) -> V
         .expect("map guest RAM");
 
     let mut vcpu = vm.create_vcpu(0).expect("create vcpu 0");
-    let mut sregs = configure_long_mode_sregs(vcpu.get_sregs().expect("sregs"), PML4_ADDR, GDT_ADDR);
+    let mut sregs =
+        configure_long_mode_sregs(vcpu.get_sregs().expect("sregs"), PML4_ADDR, GDT_ADDR);
     sregs.idt = DescriptorTable {
         base: IDT_ADDR,
         limit: 0x0FFF,
@@ -948,7 +948,9 @@ pub fn assert_uart_thre_irq_wakes_hlt_and_prints_irq<H: Hypervisor>(hv: &H) -> V
             VmExit::Hlt => {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            other => panic!("unexpected VmExit in assert_uart_thre_irq_wakes_hlt_and_prints_irq: {other:?}"),
+            other => panic!(
+                "unexpected VmExit in assert_uart_thre_irq_wakes_hlt_and_prints_irq: {other:?}"
+            ),
         }
     }
 
@@ -1030,7 +1032,8 @@ pub fn assert_lapic_oneshot_timer_wakes_hlt_and_prints_tick<H: Hypervisor>(hv: &
         .expect("map guest RAM");
 
     let mut vcpu = vm.create_vcpu(0).expect("create vcpu 0");
-    let mut sregs = configure_long_mode_sregs(vcpu.get_sregs().expect("sregs"), PML4_ADDR, GDT_ADDR);
+    let mut sregs =
+        configure_long_mode_sregs(vcpu.get_sregs().expect("sregs"), PML4_ADDR, GDT_ADDR);
     sregs.idt = DescriptorTable {
         base: IDT_ADDR,
         limit: 0x0FFF,
