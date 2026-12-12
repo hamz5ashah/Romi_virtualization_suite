@@ -363,12 +363,23 @@ struct KvmRunFailEntry {
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 struct KvmEnableCap {
     cap: u32,
     flags: u32,
     args: [u64; 4],
     pad: [u8; 64],
+}
+
+impl Default for KvmEnableCap {
+    fn default() -> Self {
+        Self {
+            cap: 0,
+            flags: 0,
+            args: [0; 4],
+            pad: [0; 64],
+        }
+    }
 }
 
 #[repr(C)]

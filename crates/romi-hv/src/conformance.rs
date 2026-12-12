@@ -620,9 +620,12 @@ pub fn assert_mmio_read_write_widths<H: Hypervisor>(hv: &H) -> Vec<u8> {
         reads: Vec<(u64, u8)>,
     }
 
-    impl MmioDevice for Arc<Mutex<TestMmioWindow>> {
+    #[derive(Debug, Clone, Default)]
+    struct SharedTestMmioWindow(Arc<Mutex<TestMmioWindow>>);
+
+    impl MmioDevice for SharedTestMmioWindow {
         fn mmio_read(&mut self, offset: u64, size: u8) -> u64 {
-            let mut guard = self.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
             guard.reads.push((offset, size));
             let mut buf = [0_u8; 8];
             let start = offset as usize;
@@ -634,7 +637,7 @@ pub fn assert_mmio_read_write_widths<H: Hypervisor>(hv: &H) -> Vec<u8> {
         }
 
         fn mmio_write(&mut self, offset: u64, size: u8, value: u64) {
-            let mut guard = self.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
             guard.writes.push((offset, size, value));
             let raw = value.to_le_bytes();
             let start = offset as usize;
@@ -704,12 +707,12 @@ pub fn assert_mmio_read_write_widths<H: Hypervisor>(hv: &H) -> Vec<u8> {
     })
     .expect("set 64-bit regs");
 
-    let mmio_win = Arc::new(Mutex::new(TestMmioWindow::default()));
+    let mmio_win = SharedTestMmioWindow(Arc::new(Mutex::new(TestMmioWindow::default())));
     let mut mmio_bus = MmioBus::new();
     mmio_bus
         .register(
             MmioRange::new(MMIO_BASE, 0x1000).expect("mmio range"),
-            Box::new(Arc::clone(&mmio_win)),
+            Box::new(mmio_win.clone()),
         )
         .expect("register MMIO window");
 
@@ -754,7 +757,7 @@ pub fn assert_mmio_read_write_widths<H: Hypervisor>(hv: &H) -> Vec<u8> {
     assert!(halted, "MMIO width guest must stop at HLT");
 
     {
-        let guard = mmio_win.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = mmio_win.0.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(
             guard.writes,
             vec![
