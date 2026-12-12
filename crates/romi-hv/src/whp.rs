@@ -13,8 +13,12 @@ use windows_sys::Win32::System::LibraryLoader;
 
 use crate::error::{HvError, HvResult};
 use crate::memory::{validate_mapping, HostMemory, MemoryPermissions, MemoryRegion};
+use crate::mmio_decode::{apply_mmio_read_to_regs, decode_mmio_mov, GpReg, MmioDecodedOp};
 use crate::regs::{DescriptorTable, SegmentReg, SpecialRegs, StandardRegs};
-use crate::traits::{Hypervisor as HvTrait, IoDirection, Vcpu, VirtualMachine, VmExit};
+use crate::traits::{
+    Hypervisor as HvTrait, InterruptDeliveryMode, InterruptDestinationMode, InterruptMessage,
+    InterruptTriggerMode, IoDirection, Vcpu, VirtualMachine, VmConfig, VmExit,
+};
 
 const PAGE_SIZE: usize = 4096;
 const ERROR_MOD_NOT_FOUND_CODE: i32 = 126;
@@ -77,6 +81,47 @@ type FnWHvSetVirtualProcessorRegisters = unsafe extern "system" fn(
     *const Hypervisor::WHV_REGISTER_NAME,
     u32,
     *const Hypervisor::WHV_REGISTER_VALUE,
+) -> HRESULT;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct WhpInterruptControl {
+    control: u64,
+    destination: u32,
+    vector: u32,
+}
+
+const _: () = assert!(
+    size_of::<WhpInterruptControl>() == size_of::<Hypervisor::WHV_INTERRUPT_CONTROL>()
+);
+
+impl WhpInterruptControl {
+    fn from_message(msg: InterruptMessage) -> Self {
+        let ty = match msg.delivery_mode {
+            InterruptDeliveryMode::Fixed => 0_u64,
+            InterruptDeliveryMode::LowestPriority => 1_u64,
+            InterruptDeliveryMode::Nmi => 4_u64,
+        };
+        let dest_mode = match msg.destination_mode {
+            InterruptDestinationMode::Physical => 0_u64,
+            InterruptDestinationMode::Logical => 1_u64,
+        };
+        let trigger_mode = match msg.trigger_mode {
+            InterruptTriggerMode::Edge => 0_u64,
+            InterruptTriggerMode::Level => 1_u64,
+        };
+        Self {
+            control: (ty & 0xFF) | ((dest_mode & 0x0F) << 8) | ((trigger_mode & 0x0F) << 12),
+            destination: msg.destination,
+            vector: u32::from(msg.vector),
+        }
+    }
+}
+
+type FnWHvRequestInterrupt = unsafe extern "system" fn(
+    Hypervisor::WHV_PARTITION_HANDLE,
+    *const WhpInterruptControl,
+    u32,
 ) -> HRESULT;
 
 macro_rules! whp_status_context {
@@ -184,6 +229,7 @@ struct WhpApi {
     run_vp: FnWHvRunVirtualProcessor,
     get_vp_registers: FnWHvGetVirtualProcessorRegisters,
     set_vp_registers: FnWHvSetVirtualProcessorRegisters,
+    request_interrupt: FnWHvRequestInterrupt,
 }
 
 impl WhpApi {
@@ -262,6 +308,12 @@ impl WhpApi {
                 b"WHvSetVirtualProcessorRegisters\0",
                 FnWHvSetVirtualProcessorRegisters,
                 "GetProcAddress(WHvSetVirtualProcessorRegisters)"
+            ),
+            request_interrupt: load_whp_proc!(
+                raw,
+                b"WHvRequestInterrupt\0",
+                FnWHvRequestInterrupt,
+                "GetProcAddress(WHvRequestInterrupt)"
             ),
             _module: module,
         }))
@@ -462,7 +514,7 @@ impl HvTrait for WhpHypervisor {
         "whp"
     }
 
-    fn create_vm(&self) -> HvResult<Self::Vm> {
+    fn create_vm_with_config(&self, config: VmConfig) -> HvResult<Self::Vm> {
         let mut partition: Hypervisor::WHV_PARTITION_HANDLE = NULL_PARTITION;
         // SAFETY: `partition` is writable stack storage receiving the new WHP partition handle.
         let create_hr = unsafe { (self.api.create_partition)(&mut partition) };
@@ -473,6 +525,7 @@ impl HvTrait for WhpHypervisor {
         let inner = WhpPartitionInner {
             api: Arc::clone(&self.api),
             partition,
+            lapic_enabled: config.enable_lapic,
             slots: BTreeMap::new(),
             vcpu_ids: BTreeSet::new(),
         };
@@ -498,7 +551,28 @@ impl HvTrait for WhpHypervisor {
             ));
         }
 
-        // SAFETY: `ProcessorCount` was set on `inner.partition`; `WHvSetupPartition` finalizes it.
+        if config.enable_lapic {
+            // SAFETY: `WHV_PARTITION_PROPERTY` is a POD union safely initialized via `zeroed()`.
+            let mut apic_prop: Hypervisor::WHV_PARTITION_PROPERTY = unsafe { zeroed() };
+            apic_prop.LocalApicEmulationMode = Hypervisor::WHvX64LocalApicEmulationModeXApic;
+            // SAFETY: `LocalApicEmulationMode` must be set prior to `WHvSetupPartition`.
+            let apic_hr = unsafe {
+                (inner.api.set_partition_property)(
+                    inner.partition,
+                    Hypervisor::WHvPartitionPropertyCodeLocalApicEmulationMode,
+                    ptr::from_ref(&apic_prop).cast::<c_void>(),
+                    prop_size,
+                )
+            };
+            if apic_hr < 0 {
+                return Err(whp_backend_err!(
+                    "WHvSetPartitionProperty(LocalApicEmulationMode)",
+                    apic_hr
+                ));
+            }
+        }
+
+        // SAFETY: Partition properties were set on `inner.partition`; `WHvSetupPartition` finalizes it.
         let setup_hr = unsafe { (inner.api.setup_partition)(inner.partition) };
         if setup_hr < 0 {
             return Err(whp_backend_err!("WHvSetupPartition", setup_hr));
@@ -520,6 +594,7 @@ struct MappedWhpSlot {
 struct WhpPartitionInner {
     api: Arc<WhpApi>,
     partition: Hypervisor::WHV_PARTITION_HANDLE,
+    lapic_enabled: bool,
     slots: BTreeMap<u32, MappedWhpSlot>,
     vcpu_ids: BTreeSet<u32>,
 }
@@ -665,8 +740,27 @@ impl VirtualMachine for WhpVm {
         guard.vcpu_ids.insert(id);
         Ok(WhpVcpu {
             id,
+            pending_mmio_read: None,
             inner: Arc::clone(&self.inner),
         })
+    }
+
+    fn inject_interrupt(&mut self, msg: InterruptMessage) -> HvResult<()> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.lapic_enabled {
+            return Err(HvError::BackendFailure {
+                code: HR_E_INVALIDARG_CODE,
+                context: "inject_interrupt requires VmConfig::with_lapic()",
+            });
+        }
+        let ctrl = WhpInterruptControl::from_message(msg);
+        let ctrl_size = u32::try_from(size_of::<WhpInterruptControl>()).unwrap_or(0);
+        // SAFETY: `guard.partition` is configured in XApic mode and `ctrl` matches `WHV_INTERRUPT_CONTROL`.
+        let hr = unsafe { (guard.api.request_interrupt)(guard.partition, &ctrl, ctrl_size) };
+        if hr < 0 {
+            return Err(whp_backend_err!("WHvRequestInterrupt", hr));
+        }
+        Ok(())
     }
 }
 
@@ -674,6 +768,7 @@ impl VirtualMachine for WhpVm {
 #[derive(Debug)]
 pub struct WhpVcpu {
     id: u32,
+    pending_mmio_read: Option<(GpReg, bool, u8)>,
     inner: Arc<Mutex<WhpPartitionInner>>,
 }
 
@@ -711,6 +806,8 @@ impl Vcpu for WhpVcpu {
     }
 
     fn run(&mut self) -> HvResult<VmExit> {
+        self.pending_mmio_read = None;
+
         // SAFETY: `WHV_RUN_VP_EXIT_CONTEXT` is a plain-old-data output struct for WHP.
         let mut exit_ctx: Hypervisor::WHV_RUN_VP_EXIT_CONTEXT = unsafe { zeroed() };
         let ctx_size =
@@ -786,28 +883,98 @@ impl Vcpu for WhpVcpu {
                 let mem_ctx = unsafe { exit_ctx.Anonymous.MemoryAccess };
                 // SAFETY: `AccessInfo.AsUINT32` holds `AccessType` in bits 0..2 (`1` = write).
                 let access_raw = unsafe { mem_ctx.AccessInfo.AsUINT32 };
-                let is_write = (access_raw & 0x3) == 1;
+                let access_is_write = (access_raw & 0x3) == 1;
+                let count = usize::from(mem_ctx.InstructionByteCount.min(16));
+                let insn_bytes = &mem_ctx.InstructionBytes[..count];
+                let cs = segment_from_whp(exit_ctx.VpContext.Cs);
+                let gp_regs = self.get_regs()?;
+                let decoded = decode_mmio_mov(insn_bytes, cs.l, cs.db, &gp_regs)?;
+
+                let decoded_len = match decoded {
+                    MmioDecodedOp::Write { insn_len, .. }
+                    | MmioDecodedOp::Read { insn_len, .. } => u64::from(insn_len),
+                };
+                let vp_len = exit_instruction_length(&exit_ctx.VpContext);
+                let insn_len = if vp_len > 0 { vp_len } else { decoded_len };
+                if insn_len == 0 {
+                    return Err(HvError::BackendFailure {
+                        code: -1,
+                        context: "zero instruction length in WHP MemoryAccess",
+                    });
+                }
+                let next_rip = exit_ctx.VpContext.Rip.wrapping_add(insn_len);
+                self.advance_rip(next_rip)?;
+
+                match decoded {
+                    MmioDecodedOp::Write { value, size, .. } => {
+                        if !access_is_write {
+                            return Err(HvError::BackendFailure {
+                                code: -1,
+                                context: "WHP MemoryAccess direction mismatch on MMIO write",
+                            });
+                        }
+                        Ok(VmExit::Mmio {
+                            is_write: true,
+                            addr: mem_ctx.Gpa,
+                            size,
+                            value,
+                        })
+                    }
+                    MmioDecodedOp::Read {
+                        dest,
+                        high_byte,
+                        size,
+                        ..
+                    } => {
+                        if access_is_write {
+                            return Err(HvError::BackendFailure {
+                                code: -1,
+                                context: "WHP MemoryAccess direction mismatch on MMIO read",
+                            });
+                        }
+                        self.pending_mmio_read = Some((dest, high_byte, size));
+                        Ok(VmExit::Mmio {
+                            is_write: false,
+                            addr: mem_ctx.Gpa,
+                            size,
+                            value: 0,
+                        })
+                    }
+                }
+            }
+            Hypervisor::WHvRunVpExitReasonX64Halt => {
                 let insn_len = exit_instruction_length(&exit_ctx.VpContext);
                 if insn_len > 0 {
                     let next_rip = exit_ctx.VpContext.Rip.wrapping_add(insn_len);
                     self.advance_rip(next_rip)?;
                 }
-                Ok(VmExit::Mmio {
-                    is_write,
-                    addr: mem_ctx.Gpa,
-                    // STUB(romi):hv-whp-mmio-size fixed size; M1 decodes InstructionBytes
-                    size: 1,
-                    // STUB(romi):hv-whp-mmio-value fixed value; M1 decodes write operand
-                    value: 0,
+                Ok(VmExit::Hlt)
+            }
+            Hypervisor::WHvRunVpExitReasonX64ApicEoi => {
+                // SAFETY: `ExitReason == WHvRunVpExitReasonX64ApicEoi` activates `ApicEoi`.
+                let eoi = unsafe { exit_ctx.Anonymous.ApicEoi };
+                Ok(VmExit::IoapicEoi {
+                    vector: (eoi.InterruptVector & 0xFF) as u8,
                 })
             }
-            Hypervisor::WHvRunVpExitReasonX64Halt => Ok(VmExit::Hlt),
             Hypervisor::WHvRunVpExitReasonUnrecoverableException => Ok(VmExit::Shutdown),
             other => Ok(VmExit::Unhandled {
                 reason: u32::try_from(other).unwrap_or(u32::MAX),
                 detail: "untranslated WHvRunVirtualProcessor exit reason",
             }),
         }
+    }
+
+    fn complete_mmio_read(&mut self, value: u64) -> HvResult<()> {
+        let Some((dest, high_byte, size)) = self.pending_mmio_read.take() else {
+            return Err(HvError::BackendFailure {
+                code: HR_E_INVALIDARG_CODE,
+                context: "complete_mmio_read called without pending WHP MMIO read",
+            });
+        };
+        let mut regs = self.get_regs()?;
+        apply_mmio_read_to_regs(&mut regs, dest, high_byte, size, value)?;
+        self.set_regs(&regs)
     }
 
     fn get_regs(&self) -> HvResult<StandardRegs> {
@@ -861,6 +1028,7 @@ impl Vcpu for WhpVcpu {
     }
 
     fn set_regs(&mut self, regs: &StandardRegs) -> HvResult<()> {
+        self.pending_mmio_read = None;
         let values = [
             reg64_value(regs.rax),
             reg64_value(regs.rbx),
@@ -1038,5 +1206,27 @@ mod tests {
                 context: "E_ACCESSDENIED in WHvCreatePartition",
             }
         );
+    }
+
+    #[test]
+    fn interrupt_control_encoding_matches_whp_abi() {
+        let msg = InterruptMessage::edge_fixed(0x24, 3);
+        let ctrl = WhpInterruptControl::from_message(msg);
+        assert_eq!(ctrl.control, 0);
+        assert_eq!(ctrl.destination, 3);
+        assert_eq!(ctrl.vector, 0x24);
+
+        let logical = InterruptMessage {
+            vector: 0x31,
+            destination: 0x05,
+            destination_mode: InterruptDestinationMode::Logical,
+            delivery_mode: InterruptDeliveryMode::LowestPriority,
+            trigger_mode: InterruptTriggerMode::Edge,
+            level_assert: true,
+        };
+        let lctrl = WhpInterruptControl::from_message(logical);
+        assert_eq!(lctrl.control, 0x0101);
+        assert_eq!(lctrl.destination, 5);
+        assert_eq!(lctrl.vector, 0x31);
     }
 }

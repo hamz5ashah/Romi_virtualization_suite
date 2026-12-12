@@ -8,3 +8,8 @@ target/
 *.log
 .env*
 !.env.example
+bzImage
+vmlinux
+*.cpio
+*.cpio.gz
+*.img

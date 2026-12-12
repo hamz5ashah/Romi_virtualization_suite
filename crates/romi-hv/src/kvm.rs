@@ -11,12 +11,14 @@ use crate::error::{HvError, HvResult};
 use crate::memory::{validate_mapping, HostMemory, MemoryPermissions, MemoryRegion};
 pub use crate::regs::check_sregs_kernel_rules;
 use crate::regs::{DescriptorTable, SegmentReg, SpecialRegs, StandardRegs};
-use crate::traits::{Hypervisor, IoDirection, Vcpu, VirtualMachine, VmExit};
+use crate::traits::{Hypervisor, InterruptMessage, IoDirection, Vcpu, VirtualMachine, VmConfig, VmExit};
 
 const PAGE_SIZE: usize = 4096;
 const KVM_API_VERSION: c_int = 12;
 const KVM_CAP_USER_MEMORY: c_ulong = 3;
 const KVM_CAP_EXT_CPUID: c_ulong = 7;
+const KVM_CAP_SPLIT_IRQCHIP: u32 = 121;
+const KVM_SPLIT_IRQCHIP_IOAPIC_ROUTES: u64 = 24;
 const KVM_MEM_READONLY: u32 = 1;
 const MAX_CPUID_ENTRIES: usize = 256;
 
@@ -26,6 +28,7 @@ const KVM_EXIT_MMIO: u32 = 6;
 const KVM_EXIT_SHUTDOWN: u32 = 8;
 const KVM_EXIT_FAIL_ENTRY: u32 = 9;
 const KVM_EXIT_INTERNAL_ERROR: u32 = 17;
+const KVM_EXIT_IOAPIC_EOI: u32 = 26;
 
 const KVM_EXIT_IO_IN: u8 = 0;
 const KVM_EXIT_IO_OUT: u8 = 1;
@@ -73,6 +76,8 @@ const KVM_SET_REGS: c_ulong = kvm_iow::<KvmRegs>(0x82);
 const KVM_GET_SREGS: c_ulong = kvm_ior::<KvmSregs>(0x83);
 const KVM_SET_SREGS: c_ulong = kvm_iow::<KvmSregs>(0x84);
 const KVM_SET_CPUID2: c_ulong = kvm_iow::<KvmCpuidHeader>(0x90);
+const KVM_ENABLE_CAP: c_ulong = kvm_iow::<KvmEnableCap>(0xA3);
+const KVM_SIGNAL_MSI: c_ulong = kvm_iow::<KvmMsi>(0xA5);
 
 extern "C" {
     fn open(path: *const c_char, oflag: c_int, ...) -> c_int;
@@ -356,11 +361,37 @@ struct KvmRunFailEntry {
 }
 
 #[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct KvmEnableCap {
+    cap: u32,
+    flags: u32,
+    args: [u64; 4],
+    pad: [u8; 64],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct KvmMsi {
+    address_lo: u32,
+    address_hi: u32,
+    data: u32,
+    flags: u32,
+    devid: u32,
+    pad: [u8; 12],
+}
+
+#[repr(C)]
 #[derive(Debug, Clone, Copy)]
 struct KvmRunInternalError {
     suberror: u32,
     ndata: u32,
     data: [u64; 16],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct KvmRunIoapicEoi {
+    vector: u8,
 }
 
 #[repr(C)]
@@ -370,6 +401,7 @@ union KvmRunExitUnion {
     mmio: KvmRunMmio,
     fail_entry: KvmRunFailEntry,
     internal: KvmRunInternalError,
+    eoi: KvmRunIoapicEoi,
     padding: [u8; 256],
 }
 
@@ -569,13 +601,28 @@ impl Hypervisor for KvmHypervisor {
         "kvm"
     }
 
-    fn create_vm(&self) -> HvResult<Self::Vm> {
+    fn create_vm_with_config(&self, config: VmConfig) -> HvResult<Self::Vm> {
         // Kernel expects 3rd arg: machine type `0` (`c_ulong`).
         // SAFETY: `self.kvm_fd` is open and `KVM_CREATE_VM` accepts machine type `0`.
         let raw_fd = unsafe { ioctl(self.kvm_fd.raw(), KVM_CREATE_VM, 0 as c_ulong) };
         let Some(vm_fd) = KvmFd::from_raw(raw_fd) else {
             return Err(kvm_backend_err!("KVM_CREATE_VM"));
         };
+
+        if config.enable_lapic {
+            let cap_req = KvmEnableCap {
+                cap: KVM_CAP_SPLIT_IRQCHIP,
+                flags: 0,
+                args: [KVM_SPLIT_IRQCHIP_IOAPIC_ROUTES, 0, 0, 0],
+                pad: [0; 64],
+            };
+            let cap_ptr: *const KvmEnableCap = &cap_req;
+            // SAFETY: `vm_fd` is open before creating vCPUs and `cap_ptr` is initialized stack storage.
+            let cap_rc = unsafe { ioctl(vm_fd.raw(), KVM_ENABLE_CAP, cap_ptr) };
+            if cap_rc < 0 {
+                return Err(kvm_backend_err!("KVM_ENABLE_CAP(KVM_CAP_SPLIT_IRQCHIP)"));
+            }
+        }
 
         // Query host-supported CPUID entries so new vCPUs expose Long Mode (`LM`) and `PAE`.
         // SAFETY: `self.kvm_fd` is open and `KVM_CHECK_EXTENSION` takes a `c_ulong` cap ID.
@@ -604,6 +651,7 @@ impl Hypervisor for KvmHypervisor {
             inner: Arc::new(Mutex::new(KvmVmInner {
                 vm_fd,
                 vcpu_mmap_size: self.vcpu_mmap_size,
+                lapic_enabled: config.enable_lapic,
                 supported_cpuid,
                 slots: BTreeMap::new(),
                 vcpu_ids: BTreeSet::new(),
@@ -622,6 +670,7 @@ struct MappedKvmSlot {
 struct KvmVmInner {
     vm_fd: KvmFd,
     vcpu_mmap_size: usize,
+    lapic_enabled: bool,
     supported_cpuid: Option<Box<KvmCpuid2Buffer>>,
     slots: BTreeMap<u32, MappedKvmSlot>,
     vcpu_ids: BTreeSet<u32>,
@@ -793,6 +842,32 @@ impl VirtualMachine for KvmVm {
             _vm_keepalive: Arc::clone(&self.inner),
         })
     }
+
+    fn inject_interrupt(&mut self, msg: InterruptMessage) -> HvResult<()> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.lapic_enabled {
+            return Err(HvError::BackendFailure {
+                code: 22,
+                context: "inject_interrupt requires VmConfig::with_lapic()",
+            });
+        }
+        let (address_lo, data) = msg.to_x86_msi_pair();
+        let msi = KvmMsi {
+            address_lo,
+            address_hi: 0,
+            data,
+            flags: 0,
+            devid: 0,
+            pad: [0; 12],
+        };
+        let msi_ptr: *const KvmMsi = &msi;
+        // SAFETY: `guard.vm_fd` is open with split-irqchip enabled and `msi_ptr` is initialized.
+        let rc = unsafe { ioctl(guard.vm_fd.raw(), KVM_SIGNAL_MSI, msi_ptr) };
+        if rc < 0 {
+            return Err(kvm_backend_err!("KVM_SIGNAL_MSI"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -934,6 +1009,11 @@ impl Vcpu for KvmVcpu {
             }
             KVM_EXIT_HLT => Ok(VmExit::Hlt),
             KVM_EXIT_SHUTDOWN => Ok(VmExit::Shutdown),
+            KVM_EXIT_IOAPIC_EOI => {
+                // SAFETY: `exit_reason == KVM_EXIT_IOAPIC_EOI` makes `exit.eoi` active.
+                let eoi = unsafe { (*self.kvm_run).exit.eoi };
+                Ok(VmExit::IoapicEoi { vector: eoi.vector })
+            }
             KVM_EXIT_FAIL_ENTRY => {
                 // SAFETY: `exit_reason == KVM_EXIT_FAIL_ENTRY` makes `exit.fail_entry` active.
                 let fail = unsafe { (*self.kvm_run).exit.fail_entry };
@@ -961,6 +1041,23 @@ impl Vcpu for KvmVcpu {
                 detail: "untranslated KVM_EXIT reason",
             }),
         }
+    }
+
+    fn complete_mmio_read(&mut self, value: u64) -> HvResult<()> {
+        let Some(PendingKvmRead::MmioRead { len }) = self.pending_read.take() else {
+            return Err(HvError::BackendFailure {
+                code: -1,
+                context: "complete_mmio_read called without pending KVM MMIO read",
+            });
+        };
+        let value_bytes = value.to_le_bytes();
+        let copy_len = usize::from(len).min(8);
+        // SAFETY: `self.kvm_run` is valid mmap'd storage with `exit.mmio` active.
+        unsafe {
+            let mmio = &mut (*self.kvm_run).exit.mmio;
+            mmio.data[..copy_len].copy_from_slice(&value_bytes[..copy_len]);
+        }
+        Ok(())
     }
 
     fn get_regs(&self) -> HvResult<StandardRegs> {
@@ -1095,13 +1192,18 @@ mod tests {
         assert_eq!(size_of::<KvmRunIo>(), 16);
         assert_eq!(size_of::<KvmRunMmio>(), 24);
         assert_eq!(size_of::<KvmRunInternalError>(), 136);
+        assert_eq!(size_of::<KvmRunIoapicEoi>(), 1);
         assert_eq!(size_of::<KvmRunExitUnion>(), 256);
+        assert_eq!(size_of::<KvmEnableCap>(), 104);
+        assert_eq!(size_of::<KvmMsi>(), 32);
 
         assert_eq!(KVM_GET_API_VERSION, 0x0000_AE00);
         assert_eq!(KVM_CREATE_VM, 0x0000_AE01);
         assert_eq!(KVM_CHECK_EXTENSION, 0x0000_AE03);
         assert_eq!(KVM_CAP_USER_MEMORY, 3);
         assert_eq!(KVM_CAP_EXT_CPUID, 7);
+        assert_eq!(KVM_CAP_SPLIT_IRQCHIP, 121);
+        assert_eq!(KVM_EXIT_IOAPIC_EOI, 26);
         assert_eq!(KVM_GET_VCPU_MMAP_SIZE, 0x0000_AE04);
         assert_eq!(KVM_GET_SUPPORTED_CPUID, 0xC008_AE05);
         assert_eq!(KVM_CREATE_VCPU, 0x0000_AE41);
@@ -1112,6 +1214,8 @@ mod tests {
         assert_eq!(KVM_GET_SREGS, 0x8138_AE83);
         assert_eq!(KVM_SET_SREGS, 0x4138_AE84);
         assert_eq!(KVM_SET_CPUID2, 0x4008_AE90);
+        assert_eq!(KVM_ENABLE_CAP, 0x4068_AEA3);
+        assert_eq!(KVM_SIGNAL_MSI, 0x4020_AEA5);
     }
 
     #[test]

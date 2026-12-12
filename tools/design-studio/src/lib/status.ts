@@ -256,16 +256,25 @@ export const STATUS_ITEMS: StatusItem[] = [
     title: 'Shared 64-bit long-mode guest ("OK64\\n" to COM1 + HLT) on KVM & WHP + ADR-0009 (interrupts/timers)',
     status: 'Done (tested)',
     acceptanceTest: 'Linked CI run shows GUEST OUTPUT: "OK64\\n" and 1 passed on both ubuntu-24.04 and windows-2025.',
-    notes: 'Verified in CI run 48708198487 (commit 0a69771, all 4 jobs green) on ubuntu-24.04 (0.02s) and windows-2025 (0.01s). ADR-0009 awaits owner approval.',
+    notes: 'Verified in CI run 48732973662 (commit 6612eab, all 4 jobs green; prior run 48708198487) on ubuntu-24.04 and windows-2025. ADR-0009 Accepted (2026-12-11).',
   },
   {
     id: 'M1-02',
     milestone: 'M1',
     area: 'Devices & UART',
     title: 'crates/romi-devices (PortIoBus + Uart16550), run_until_halt + LSR-polling guest ("UART\\n"), ADR-0010 (CI Linux kernel)',
-    status: 'In progress',
+    status: 'Done (tested)',
     acceptanceTest: 'Linked CI run shows "M1-02 UART evidence" summary block and 1 passed on both ubuntu-24.04 and windows-2025.',
-    notes: 'Implemented on disk; awaiting CI run evidence on both OSes. ADR-0010 awaits owner approval before adding any CI kernel download step.',
+    notes: 'Verified in CI run 48732973662 (commit 6612eab, all 4 jobs green) on ubuntu-24.04 (0.01s) and windows-2025 (0.01s). ADR-0010 Accepted (2026-12-11).',
+  },
+  {
+    id: 'M1-03',
+    milestone: 'M1',
+    area: 'Interrupts & Timers',
+    title: 'WHP MMIO MOV decoding (ADR-0011), split-irqchip/XApic LAPIC + inject_interrupt, Ioapic/Pit8254/Pic8259/MmioBus, "IRQ\\n" & "TICK\\n" tests',
+    status: 'In progress',
+    acceptanceTest: 'Linked CI run under ROMI_REQUIRE_HV=1 proves GUEST OUTPUT: "MMIO64\\n", "IRQ\\n", "TICK\\n", and 1 passed on both ubuntu-24.04 and windows-2025.',
+    notes: 'Implemented on disk per ADR-0009 (Option 3) & ADR-0011 (Option 2); awaiting green CI run evidence on both OSes. Edge-triggered IRQs & MSI only in M1.',
   },
   {
     id: 'M2-01',
@@ -356,18 +365,6 @@ export const STUB_LEDGER: StubEntry[] = [
     location: 'ui/README.md (held at M0-06 wireframe approval gate)',
     milestone: 'M2',
     blocker: 'Wireframes require explicit owner approval; Qt 6 toolchain built via native CI.',
-  },
-  {
-    marker: 'STUB(romi):hv-whp-mmio-size',
-    location: 'crates/romi-hv/src/whp.rs (WHvRunVpExitReasonMemoryAccess)',
-    milestone: 'M1',
-    blocker: 'Returns fixed size: 1 without decoding exit InstructionBytes.',
-  },
-  {
-    marker: 'STUB(romi):hv-whp-mmio-value',
-    location: 'crates/romi-hv/src/whp.rs (WHvRunVpExitReasonMemoryAccess)',
-    milestone: 'M1',
-    blocker: 'Returns fixed value: 0 without decoding guest write operand.',
   },
 ];
 

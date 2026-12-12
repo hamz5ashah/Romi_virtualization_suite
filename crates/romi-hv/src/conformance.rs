@@ -1,15 +1,25 @@
 #![forbid(unsafe_code)]
 
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
 use romi_devices::uart::{COM1_BASE_PORT, UART_PORT_LEN};
-use romi_devices::{InMemorySink, PortIoBus, PortRange, Uart16550};
+use romi_devices::{
+    InMemorySink, Ioapic, IoapicDeliveryMode, IoapicDestinationMode, IoapicIrqMessage, MmioBus,
+    MmioDevice, MmioRange, PortIoBus, PortRange, Uart16550, IOAPIC_DEFAULT_BASE, IOAPIC_MMIO_LEN,
+};
 
 use crate::error::HvError;
 use crate::memory::{HostMemory, MemoryPermissions};
 use crate::regs::{check_sregs_kernel_rules, DescriptorTable, SpecialRegs, StandardRegs};
-use crate::traits::{Hypervisor, IoDirection, Vcpu, VirtualMachine, VmExit};
+use crate::traits::{
+    Hypervisor, InterruptDeliveryMode, InterruptDestinationMode, InterruptMessage,
+    InterruptTriggerMode, IoDirection, Vcpu, VirtualMachine, VmConfig, VmExit,
+};
 
 const COM1_DATA: u16 = 0x03F8;
 const COM1_LSR: u16 = 0x03FD;
+const TEST_EXIT_PORT: u16 = 0x0510;
 const DEFAULT_MAX_EXITS: usize = 10_000;
 
 /// Counters collected by [`run_until_halt`].
@@ -42,6 +52,37 @@ pub fn attach_com1_uart(bus: &mut PortIoBus) -> InMemorySink {
     sink
 }
 
+/// Attaches a shared mutex-wrapped 16550A UART at COM1 (`0x03F8..=0x03FF`) so interrupt callers
+/// can inspect `irq_pending()` alongside `PortIoBus` exits.
+pub fn attach_shared_com1_uart(
+    bus: &mut PortIoBus,
+) -> (Arc<Mutex<Uart16550<InMemorySink>>>, InMemorySink) {
+    let sink = InMemorySink::new();
+    let uart = Arc::new(Mutex::new(Uart16550::new(sink.clone())));
+    let range = PortRange::new(COM1_BASE_PORT, UART_PORT_LEN).expect("valid COM1 range");
+    bus.register(range, Box::new(Arc::clone(&uart)))
+        .expect("register shared COM1 UART on PortIoBus");
+    (uart, sink)
+}
+
+fn interrupt_message_from_ioapic(msg: IoapicIrqMessage) -> InterruptMessage {
+    InterruptMessage {
+        vector: msg.vector,
+        destination: msg.destination,
+        destination_mode: match msg.destination_mode {
+            IoapicDestinationMode::Physical => InterruptDestinationMode::Physical,
+            IoapicDestinationMode::Logical => InterruptDestinationMode::Logical,
+        },
+        delivery_mode: match msg.delivery_mode {
+            IoapicDeliveryMode::Fixed => InterruptDeliveryMode::Fixed,
+            IoapicDeliveryMode::LowestPriority => InterruptDeliveryMode::LowestPriority,
+            IoapicDeliveryMode::Nmi => InterruptDeliveryMode::Nmi,
+        },
+        trigger_mode: InterruptTriggerMode::Edge,
+        level_assert: true,
+    }
+}
+
 /// Runs `vcpu` until `VmExit::Hlt`, serving all port-I/O exits through `bus`.
 pub fn run_until_halt<V: Vcpu>(vcpu: &mut V, bus: &mut PortIoBus) -> crate::HvResult<RunStats> {
     let mut stats = RunStats::default();
@@ -69,6 +110,12 @@ pub fn run_until_halt<V: Vcpu>(vcpu: &mut V, bus: &mut PortIoBus) -> crate::HvRe
                 stats.pio_in += 1;
             }
             VmExit::Hlt => return Ok(stats),
+            VmExit::IoapicEoi { .. } => {
+                return Err(HvError::BackendFailure {
+                    code: -1,
+                    context: "unexpected VmExit::IoapicEoi in run_until_halt",
+                });
+            }
             VmExit::Shutdown => {
                 return Err(HvError::BackendFailure {
                     code: -1,
@@ -126,6 +173,83 @@ fn configure_real_mode_sregs(vcpu: &mut impl Vcpu) {
     vcpu.set_sregs(&sregs).expect("set sregs");
 }
 
+fn setup_long_mode_page_tables_and_gdt(mem: &HostMemory, pd_mmio_addr: Option<u64>) {
+    const PML4_ADDR: u64 = 0x1000;
+    const PDPT_ADDR: u64 = 0x2000;
+    const PD_LOW_ADDR: u64 = 0x3000;
+    const GDT_ADDR: u64 = 0x4000;
+
+    const PTE_PRESENT_RW: u64 = 0x03;
+    const PDE_PRESENT_RW_2M: u64 = 0x83;
+    const PDE_MMIO_RW_2M: u64 = 0x9B;
+
+    // PML4[0] -> PDPT, PDPT[0] -> PD_LOW, PD_LOW[0..512] -> 512 x 2 MiB pages (0..1 GiB).
+    mem.write_at(
+        PML4_ADDR as usize,
+        &(PDPT_ADDR | PTE_PRESENT_RW).to_le_bytes(),
+    )
+    .expect("write PML4[0]");
+    mem.write_at(
+        PDPT_ADDR as usize,
+        &(PD_LOW_ADDR | PTE_PRESENT_RW).to_le_bytes(),
+    )
+    .expect("write PDPT[0]");
+    for i in 0..512_u64 {
+        let pde = (i << 21) | PDE_PRESENT_RW_2M;
+        mem.write_at(PD_LOW_ADDR as usize + (i as usize) * 8, &pde.to_le_bytes())
+            .expect("write PD_LOW entry");
+    }
+
+    // Optional PDPT[3] -> PD_MMIO covering 0xFEC0_0000 (IOAPIC) and 0xFEE0_0000 (LAPIC).
+    if let Some(pd_mmio) = pd_mmio_addr {
+        mem.write_at(
+            PDPT_ADDR as usize + 3 * 8,
+            &(pd_mmio | PTE_PRESENT_RW).to_le_bytes(),
+        )
+        .expect("write PDPT[3]");
+        mem.write_at(
+            pd_mmio as usize + 502 * 8,
+            &(0xFEC0_0000_u64 | PDE_MMIO_RW_2M).to_le_bytes(),
+        )
+        .expect("write PD_MMIO[502] for IOAPIC");
+        mem.write_at(
+            pd_mmio as usize + 503 * 8,
+            &(0xFEE0_0000_u64 | PDE_MMIO_RW_2M).to_le_bytes(),
+        )
+        .expect("write PD_MMIO[503] for LAPIC");
+    }
+
+    // GDT: 0x00 null, 0x08 64-bit code (L=1, DB=0, G=1, P=1, type=0xB), 0x10 data (type=0x3).
+    let gdt_entries: [u64; 3] = [
+        0x0000_0000_0000_0000,
+        0x00AF_9B00_0000_FFFF,
+        0x00CF_9300_0000_FFFF,
+    ];
+    for (idx, entry) in gdt_entries.iter().enumerate() {
+        mem.write_at(GDT_ADDR as usize + idx * 8, &entry.to_le_bytes())
+            .expect("write GDT entry");
+    }
+}
+
+fn write_idt_gate_64(mem: &HostMemory, idt_addr: u64, vector: u8, selector: u16, handler: u64) {
+    let mut gate = [0_u8; 16];
+    let offset_lo = (handler as u16).to_le_bytes();
+    let sel_bytes = selector.to_le_bytes();
+    let offset_mid = ((handler >> 16) as u16).to_le_bytes();
+    let offset_hi = ((handler >> 32) as u32).to_le_bytes();
+
+    gate[0..2].copy_from_slice(&offset_lo);
+    gate[2..4].copy_from_slice(&sel_bytes);
+    gate[4] = 0; // IST = 0
+    gate[5] = 0x8E; // Present | DPL=0 | 64-bit Interrupt Gate
+    gate[6..8].copy_from_slice(&offset_mid);
+    gate[8..12].copy_from_slice(&offset_hi);
+
+    let entry_addr = idt_addr as usize + usize::from(vector) * 16;
+    mem.write_at(entry_addr, &gate)
+        .expect("write 64-bit IDT interrupt gate");
+}
+
 /// Runs the shared `romi-hv` conformance suite against any [`Hypervisor`] implementation.
 pub fn run_conformance_suite<H: Hypervisor>(hv: &H) {
     assert_memory_map_unmap_and_validation(hv);
@@ -134,6 +258,9 @@ pub fn run_conformance_suite<H: Hypervisor>(hv: &H) {
     assert_real_mode_uart_lsr_polling_and_hlt(hv);
     assert_mmio_and_pio_in_exits(hv);
     assert_long_mode_com1_pio_and_hlt(hv);
+    assert_mmio_read_write_widths(hv);
+    assert_uart_thre_irq_wakes_hlt_and_prints_irq(hv);
+    assert_lapic_oneshot_timer_wakes_hlt_and_prints_tick(hv);
 }
 
 /// Verifies guest physical memory mapping, overlap/slot validation, unmapping, and remapping.
@@ -400,9 +527,8 @@ pub fn assert_mmio_and_pio_in_exits<H: Hypervisor>(hv: &H) {
             value: 0,
         }
     );
-    let mut regs = vcpu.get_regs().expect("get_regs after MMIO read");
-    regs.rax = (regs.rax & !0xFF) | 0x5A;
-    vcpu.set_regs(&regs).expect("inject MMIO read value 0x5A");
+    vcpu.complete_mmio_read(0x5A)
+        .expect("complete MMIO read with 0x5A");
 
     assert_eq!(
         vcpu.run().expect("step 4: echo via COM1 out"),
@@ -421,45 +547,13 @@ pub fn assert_mmio_and_pio_in_exits<H: Hypervisor>(hv: &H) {
 /// wired through [`PortIoBus`] + [`Uart16550`].
 pub fn assert_long_mode_com1_pio_and_hlt<H: Hypervisor>(hv: &H) -> Vec<u8> {
     const PML4_ADDR: u64 = 0x1000;
-    const PDPT_ADDR: u64 = 0x2000;
-    const PD_ADDR: u64 = 0x3000;
     const GDT_ADDR: u64 = 0x4000;
     const STUB_ADDR: u64 = 0x4100;
     const STACK_TOP: u64 = 0x6000;
 
-    const PTE_PRESENT_RW: u64 = 0x03;
-    const PDE_PRESENT_RW_2M: u64 = 0x83;
-
     let mut vm = hv.create_vm().expect("create_vm should succeed");
     let mem = HostMemory::new_zeroed(6 * 4096).expect("allocate 24 KiB guest RAM");
-
-    // PML4[0] -> PDPT, PDPT[0] -> PD, PD[0..512] -> 512 x 2 MiB identity pages (1 GiB).
-    mem.write_at(
-        PML4_ADDR as usize,
-        &(PDPT_ADDR | PTE_PRESENT_RW).to_le_bytes(),
-    )
-    .expect("write PML4[0]");
-    mem.write_at(
-        PDPT_ADDR as usize,
-        &(PD_ADDR | PTE_PRESENT_RW).to_le_bytes(),
-    )
-    .expect("write PDPT[0]");
-    for i in 0..512_u64 {
-        let pde = (i << 21) | PDE_PRESENT_RW_2M;
-        mem.write_at(PD_ADDR as usize + (i as usize) * 8, &pde.to_le_bytes())
-            .expect("write PD entry");
-    }
-
-    // GDT: 0x00 null, 0x08 64-bit code (L=1, DB=0, G=1, P=1, type=0xB), 0x10 data (type=0x3).
-    let gdt_entries: [u64; 3] = [
-        0x0000_0000_0000_0000,
-        0x00AF_9B00_0000_FFFF,
-        0x00CF_9300_0000_FFFF,
-    ];
-    for (idx, entry) in gdt_entries.iter().enumerate() {
-        mem.write_at(GDT_ADDR as usize + idx * 8, &entry.to_le_bytes())
-            .expect("write GDT entry");
-    }
+    setup_long_mode_page_tables_and_gdt(&mem, None);
 
     #[rustfmt::skip]
     let stub: &[u8] = &[
@@ -507,6 +601,484 @@ pub fn assert_long_mode_com1_pio_and_hlt<H: Hypervisor>(hv: &H) -> Vec<u8> {
     let serial_out = sink.snapshot();
     assert_eq!(serial_out, b"OK64\n");
     serial_out
+}
+
+/// Tests 1-, 2-, 4-, and 8-byte MMIO writes (register + immediate) and reads in 64-bit long mode
+/// through [`MmioBus`] on both KVM and WHP, returning `"MMIO64\n"`.
+pub fn assert_mmio_read_write_widths<H: Hypervisor>(hv: &H) -> Vec<u8> {
+    const PML4_ADDR: u64 = 0x1000;
+    const GDT_ADDR: u64 = 0x4000;
+    const STUB_ADDR: u64 = 0x4100;
+    const SCRATCH_ADDR: u64 = 0x5800;
+    const STACK_TOP: u64 = 0x6000;
+    const MMIO_BASE: u64 = 0x2000_0000;
+
+    #[derive(Debug, Default)]
+    struct TestMmioWindow {
+        bytes: [u8; 16],
+        writes: Vec<(u64, u8, u64)>,
+        reads: Vec<(u64, u8)>,
+    }
+
+    impl MmioDevice for Arc<Mutex<TestMmioWindow>> {
+        fn mmio_read(&mut self, offset: u64, size: u8) -> u64 {
+            let mut guard = self.lock().unwrap_or_else(|e| e.into_inner());
+            guard.reads.push((offset, size));
+            let mut buf = [0_u8; 8];
+            let start = offset as usize;
+            let len = usize::from(size).min(8);
+            if start.saturating_add(len) <= guard.bytes.len() {
+                buf[..len].copy_from_slice(&guard.bytes[start..start + len]);
+            }
+            u64::from_le_bytes(buf)
+        }
+
+        fn mmio_write(&mut self, offset: u64, size: u8, value: u64) {
+            let mut guard = self.lock().unwrap_or_else(|e| e.into_inner());
+            guard.writes.push((offset, size, value));
+            let raw = value.to_le_bytes();
+            let start = offset as usize;
+            let len = usize::from(size).min(8);
+            if start.saturating_add(len) <= guard.bytes.len() {
+                guard.bytes[start..start + len].copy_from_slice(&raw[..len]);
+            }
+        }
+    }
+
+    let mut vm = hv.create_vm().expect("create_vm should succeed");
+    let mem = HostMemory::new_zeroed(6 * 4096).expect("allocate 24 KiB guest RAM");
+    setup_long_mode_page_tables_and_gdt(&mem, None);
+
+    #[rustfmt::skip]
+    let stub: &[u8] = &[
+        0xBF, 0x00, 0x00, 0x00, 0x20,                         // mov edi, 0x2000_0000
+        // Writes: widths 1, 2, 4, 8 + immediate 4-byte write
+        0xB0, 0x11,                                           // mov al, 0x11
+        0x88, 0x07,                                           // mov byte ptr [rdi], al
+        0x66, 0xB8, 0x33, 0x22,                               // mov ax, 0x2233
+        0x66, 0x89, 0x47, 0x02,                               // mov word ptr [rdi + 2], ax
+        0xB9, 0x77, 0x66, 0x55, 0x44,                         // mov ecx, 0x4455_6677
+        0x89, 0x4F, 0x04,                                     // mov dword ptr [rdi + 4], ecx
+        0x49, 0xB8, 0xFF, 0xEE, 0xDD, 0xCC, 0xBB, 0xAA, 0x99, 0x88, // mov r8, 0x8899AABBCCDDEEFF
+        0x4C, 0x89, 0x47, 0x08,                               // mov qword ptr [rdi + 8], r8
+        0xC7, 0x07, 0xDD, 0xCC, 0xBB, 0xAA,                   // mov dword ptr [rdi], 0xAABBCCDD
+        // Reads: widths 1, 2, 4, 8 (seed upper bits to verify x86-64 extension behavior)
+        0x48, 0xB8, 0x00, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, // mov rax, 0x1122334455667700
+        0x8A, 0x07,                                           // mov al, byte ptr [rdi]
+        0x48, 0xBA, 0x00, 0x00, 0xFE, 0xCA, 0xEF, 0xBE, 0xAD, 0xDE, // mov rdx, 0xDEADBEEFCAFE0000
+        0x66, 0x8B, 0x57, 0x02,                               // mov dx, word ptr [rdi + 2]
+        0x48, 0xBB, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, // mov rbx, 0xFFFFFFFFFFFFFFFF
+        0x8B, 0x5F, 0x04,                                     // mov ebx, dword ptr [rdi + 4]
+        0x4C, 0x8B, 0x4F, 0x08,                               // mov r9, qword ptr [rdi + 8]
+        // Store observed register values into guest RAM at 0x5800
+        0xBD, 0x00, 0x58, 0x00, 0x00,                         // mov ebp, 0x5800
+        0x48, 0x89, 0x45, 0x00,                               // mov qword ptr [rbp + 0], rax
+        0x48, 0x89, 0x55, 0x08,                               // mov qword ptr [rbp + 8], rdx
+        0x48, 0x89, 0x5D, 0x10,                               // mov qword ptr [rbp + 16], rbx
+        0x4C, 0x89, 0x4D, 0x18,                               // mov qword ptr [rbp + 24], r9
+        // Emit "MMIO64\n" via COM1 and HLT
+        0xBA, 0xF8, 0x03, 0x00, 0x00,                         // mov edx, 0x03F8
+        0xB0, b'M', 0xEE,
+        0xB0, b'M', 0xEE,
+        0xB0, b'I', 0xEE,
+        0xB0, b'O', 0xEE,
+        0xB0, b'6', 0xEE,
+        0xB0, b'4', 0xEE,
+        0xB0, b'\n', 0xEE,
+        0xF4,                                                 // hlt
+    ];
+    mem.write_at(STUB_ADDR as usize, stub)
+        .expect("write 64-bit MMIO width test stub");
+
+    vm.map_memory(0, 0x0000, mem.clone(), MemoryPermissions::READ_WRITE_EXEC)
+        .expect("map guest RAM");
+
+    let mut vcpu = vm.create_vcpu(0).expect("create vcpu 0");
+    let sregs = configure_long_mode_sregs(vcpu.get_sregs().expect("sregs"), PML4_ADDR, GDT_ADDR);
+    vcpu.set_sregs(&sregs).expect("set 64-bit sregs");
+    vcpu.set_regs(&StandardRegs {
+        rip: STUB_ADDR,
+        rsp: STACK_TOP,
+        rflags: 0x0002,
+        ..StandardRegs::default()
+    })
+    .expect("set 64-bit regs");
+
+    let mmio_win = Arc::new(Mutex::new(TestMmioWindow::default()));
+    let mut mmio_bus = MmioBus::new();
+    mmio_bus
+        .register(
+            MmioRange::new(MMIO_BASE, 0x1000).expect("mmio range"),
+            Box::new(Arc::clone(&mmio_win)),
+        )
+        .expect("register MMIO window");
+
+    let mut pio_bus = PortIoBus::new();
+    let sink = attach_com1_uart(&mut pio_bus);
+
+    let mut halted = false;
+    for _ in 0..DEFAULT_MAX_EXITS {
+        match vcpu.run().expect("run mmio width guest") {
+            VmExit::Mmio {
+                is_write: true,
+                addr,
+                size,
+                value,
+            } => {
+                mmio_bus.write(addr, size, value);
+            }
+            VmExit::Mmio {
+                is_write: false,
+                addr,
+                size,
+                ..
+            } => {
+                let value = mmio_bus.read(addr, size);
+                vcpu.complete_mmio_read(value)
+                    .expect("complete MMIO read");
+            }
+            VmExit::Pio {
+                direction: IoDirection::Out,
+                port,
+                size,
+                value,
+            } => {
+                pio_bus.write(port, size, value);
+            }
+            VmExit::Hlt => {
+                halted = true;
+                break;
+            }
+            other => panic!("unexpected VmExit in assert_mmio_read_write_widths: {other:?}"),
+        }
+    }
+    assert!(halted, "MMIO width guest must stop at HLT");
+
+    {
+        let guard = mmio_win.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(
+            guard.writes,
+            vec![
+                (0, 1, 0x11),
+                (2, 2, 0x2233),
+                (4, 4, 0x4455_6677),
+                (8, 8, 0x8899_AABB_CCDD_EEFF),
+                (0, 4, 0xAABB_CCDD),
+            ]
+        );
+        assert_eq!(guard.reads, vec![(0, 1), (2, 2), (4, 4), (8, 8)]);
+    }
+
+    let mut observed = [0_u8; 32];
+    mem.read_at(SCRATCH_ADDR as usize, &mut observed)
+        .expect("read guest observed MMIO values");
+    let rax_obs = u64::from_le_bytes(observed[0..8].try_into().unwrap());
+    let rdx_obs = u64::from_le_bytes(observed[8..16].try_into().unwrap());
+    let rbx_obs = u64::from_le_bytes(observed[16..24].try_into().unwrap());
+    let r9_obs = u64::from_le_bytes(observed[24..32].try_into().unwrap());
+
+    assert_eq!(rax_obs, 0x1122_3344_5566_77DD);
+    assert_eq!(rdx_obs, 0xDEAD_BEEF_CAFE_AABB);
+    assert_eq!(rbx_obs, 0x0000_0000_4455_6677);
+    assert_eq!(r9_obs, 0x8899_AABB_CCDD_EEFF);
+
+    let serial = sink.snapshot();
+    assert_eq!(serial, b"MMIO64\n");
+    serial
+}
+
+/// Shared conformance test: UART THRE IRQ4 via [`Ioapic`] wakes a 64-bit guest in `HLT`
+/// and runs its IDT handler, printing `"IRQ\n"` to COM1 on both KVM and WHP.
+pub fn assert_uart_thre_irq_wakes_hlt_and_prints_irq<H: Hypervisor>(hv: &H) -> Vec<u8> {
+    const PML4_ADDR: u64 = 0x1000;
+    const GDT_ADDR: u64 = 0x4000;
+    const CODE_ADDR: u64 = 0x4100;
+    const ISR_ADDR: u64 = 0x4300;
+    const STACK_TOP: u64 = 0x6000;
+    const IDT_ADDR: u64 = 0x7000;
+    const PD_MMIO_ADDR: u64 = 0x8000;
+
+    const IRQ4_VECTOR: u8 = 0x24;
+
+    let mut vm = hv
+        .create_vm_with_config(VmConfig::with_lapic())
+        .expect("create_vm_with_config(with_lapic) should succeed");
+    let mem = HostMemory::new_zeroed(9 * 4096).expect("allocate 36 KiB guest RAM");
+    setup_long_mode_page_tables_and_gdt(&mem, Some(PD_MMIO_ADDR));
+    write_idt_gate_64(&mem, IDT_ADDR, IRQ4_VECTOR, 0x08, ISR_ADDR);
+
+    #[rustfmt::skip]
+    let guest_main: &[u8] = &[
+        0xB8, 0xF0, 0x00, 0xE0, 0xFE,       // mov eax, 0xFEE0_00F0 (LAPIC SVR)
+        0xC7, 0x00, 0xFF, 0x01, 0x00, 0x00, // mov dword ptr [rax], 0x1FF
+        0xB8, 0x00, 0x00, 0xC0, 0xFE,       // mov eax, 0xFEC0_0000 (IOAPIC IOREGSEL)
+        0xB9, 0x10, 0x00, 0xC0, 0xFE,       // mov ecx, 0xFEC0_0010 (IOAPIC IOWIN)
+        0xC7, 0x00, 0x18, 0x00, 0x00, 0x00, // mov dword ptr [rax], 0x18 (REDTBL[4] lo)
+        0xC7, 0x01, IRQ4_VECTOR, 0x00, 0x00, 0x00, // mov dword ptr [rcx], 0x24 (edge, unmasked, Fixed)
+        0xC7, 0x00, 0x19, 0x00, 0x00, 0x00, // mov dword ptr [rax], 0x19 (REDTBL[4] hi)
+        0xC7, 0x01, 0x00, 0x00, 0x00, 0x00, // mov dword ptr [rcx], 0x00 (dest APIC ID 0)
+        0xBA, 0xF9, 0x03, 0x00, 0x00,       // mov edx, 0x03F9 (COM1 IER)
+        0xB0, 0x02,                         // mov al, 0x02 (IER_ETBEI / THRE enable)
+        0xEE,                               // out dx, al
+        0xFB,                               // sti
+        // wait_loop:
+        0xF4,                               // hlt
+        0xB8, 0x00, 0x61, 0x00, 0x00,       // mov eax, 0x6100 (FLAG_ADDR)
+        0x80, 0x38, 0x01,                   // cmp byte ptr [rax], 1
+        0x75, 0xF5,                         // jne wait_loop (-11)
+        0xBA, 0x10, 0x05, 0x00, 0x00,       // mov edx, 0x0510 (test exit port)
+        0x31, 0xC0,                         // xor eax, eax
+        0xEE,                               // out dx, al
+    ];
+
+    #[rustfmt::skip]
+    let guest_isr: &[u8] = &[
+        0x50,                               // push rax
+        0x52,                               // push rdx
+        0xBA, 0xF8, 0x03, 0x00, 0x00,       // mov edx, 0x03F8 (COM1 THR)
+        0xB0, b'I', 0xEE,
+        0xB0, b'R', 0xEE,
+        0xB0, b'Q', 0xEE,
+        0xB0, b'\n', 0xEE,
+        0xB8, 0x00, 0x61, 0x00, 0x00,       // mov eax, 0x6100 (FLAG_ADDR)
+        0xC6, 0x00, 0x01,                   // mov byte ptr [rax], 1
+        0xB8, 0xB0, 0x00, 0xE0, 0xFE,       // mov eax, 0xFEE0_00B0 (LAPIC EOI)
+        0xC7, 0x00, 0x00, 0x00, 0x00, 0x00, // mov dword ptr [rax], 0
+        0x5A,                               // pop rdx
+        0x58,                               // pop rax
+        0x48, 0xCF,                         // iretq
+    ];
+
+    mem.write_at(CODE_ADDR as usize, guest_main)
+        .expect("write IRQ guest main");
+    mem.write_at(ISR_ADDR as usize, guest_isr)
+        .expect("write IRQ guest ISR");
+
+    vm.map_memory(0, 0x0000, mem, MemoryPermissions::READ_WRITE_EXEC)
+        .expect("map guest RAM");
+
+    let mut vcpu = vm.create_vcpu(0).expect("create vcpu 0");
+    let mut sregs = configure_long_mode_sregs(vcpu.get_sregs().expect("sregs"), PML4_ADDR, GDT_ADDR);
+    sregs.idt = DescriptorTable {
+        base: IDT_ADDR,
+        limit: 0x0FFF,
+    };
+    vcpu.set_sregs(&sregs).expect("set 64-bit sregs with IDT");
+    vcpu.set_regs(&StandardRegs {
+        rip: CODE_ADDR,
+        rsp: STACK_TOP,
+        rflags: 0x0002,
+        ..StandardRegs::default()
+    })
+    .expect("set initial 64-bit regs");
+
+    let mut pio_bus = PortIoBus::new();
+    let (uart, sink) = attach_shared_com1_uart(&mut pio_bus);
+
+    let ioapic = Arc::new(Mutex::new(Ioapic::new()));
+    let mut mmio_bus = MmioBus::new();
+    mmio_bus
+        .register(
+            MmioRange::new(IOAPIC_DEFAULT_BASE, IOAPIC_MMIO_LEN).expect("IOAPIC range"),
+            Box::new(Arc::clone(&ioapic)),
+        )
+        .expect("register IOAPIC on MmioBus");
+
+    let mut prev_uart_irq = false;
+    let mut clean_exit = false;
+
+    for _ in 0..DEFAULT_MAX_EXITS {
+        match vcpu.run().expect("run UART THRE IRQ guest") {
+            VmExit::Mmio {
+                is_write: true,
+                addr,
+                size,
+                value,
+            } => {
+                mmio_bus.write(addr, size, value);
+            }
+            VmExit::Mmio {
+                is_write: false,
+                addr,
+                size,
+                ..
+            } => {
+                let value = mmio_bus.read(addr, size);
+                vcpu.complete_mmio_read(value)
+                    .expect("complete IOAPIC MMIO read");
+            }
+            VmExit::Pio {
+                direction: IoDirection::Out,
+                port,
+                size,
+                value,
+            } => {
+                if port == TEST_EXIT_PORT {
+                    clean_exit = true;
+                    break;
+                }
+                pio_bus.write(port, size, value);
+                let cur_uart_irq = uart.lock().unwrap_or_else(|e| e.into_inner()).irq_pending();
+                if !prev_uart_irq && cur_uart_irq {
+                    if let Some(irq_msg) = ioapic
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .trigger_edge(4)
+                    {
+                        vm.inject_interrupt(interrupt_message_from_ioapic(irq_msg))
+                            .expect("inject UART IRQ4 through IOAPIC");
+                    }
+                }
+                prev_uart_irq = cur_uart_irq;
+            }
+            VmExit::Pio {
+                direction: IoDirection::In,
+                port,
+                size,
+                ..
+            } => {
+                let value = pio_bus.read(port, size);
+                let mut regs = vcpu.get_regs().expect("get_regs");
+                regs.rax = inject_pio_in_rax(regs.rax, size, value).expect("inject PIO IN");
+                vcpu.set_regs(&regs).expect("set_regs");
+            }
+            VmExit::IoapicEoi { vector } => {
+                ioapic.lock().unwrap_or_else(|e| e.into_inner()).eoi(vector);
+            }
+            VmExit::Hlt => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            other => panic!("unexpected VmExit in assert_uart_thre_irq_wakes_hlt_and_prints_irq: {other:?}"),
+        }
+    }
+
+    assert!(
+        clean_exit,
+        "UART THRE IRQ4 guest must wake from HLT, run ISR, and exit cleanly"
+    );
+    let output = sink.snapshot();
+    assert_eq!(output, b"IRQ\n");
+    output
+}
+
+/// Shared conformance test: in-hypervisor LAPIC one-shot timer wakes a 64-bit guest in `HLT`
+/// and runs its IDT vector `0x20` handler, printing `"TICK\n"` to COM1 on both KVM and WHP.
+pub fn assert_lapic_oneshot_timer_wakes_hlt_and_prints_tick<H: Hypervisor>(hv: &H) -> Vec<u8> {
+    const PML4_ADDR: u64 = 0x1000;
+    const GDT_ADDR: u64 = 0x4000;
+    const CODE_ADDR: u64 = 0x4100;
+    const ISR_ADDR: u64 = 0x4300;
+    const STACK_TOP: u64 = 0x6000;
+    const IDT_ADDR: u64 = 0x7000;
+    const PD_MMIO_ADDR: u64 = 0x8000;
+
+    const TIMER_VECTOR: u8 = 0x20;
+
+    let mut vm = hv
+        .create_vm_with_config(VmConfig::with_lapic())
+        .expect("create_vm_with_config(with_lapic) should succeed");
+    let mem = HostMemory::new_zeroed(9 * 4096).expect("allocate 36 KiB guest RAM");
+    setup_long_mode_page_tables_and_gdt(&mem, Some(PD_MMIO_ADDR));
+    write_idt_gate_64(&mem, IDT_ADDR, TIMER_VECTOR, 0x08, ISR_ADDR);
+
+    #[rustfmt::skip]
+    let guest_main: &[u8] = &[
+        0xB8, 0xF0, 0x00, 0xE0, 0xFE,       // mov eax, 0xFEE0_00F0 (LAPIC SVR)
+        0xC7, 0x00, 0xFF, 0x01, 0x00, 0x00, // mov dword ptr [rax], 0x1FF
+        0xB8, 0xE0, 0x03, 0xE0, 0xFE,       // mov eax, 0xFEE0_03E0 (LAPIC DCR)
+        0xC7, 0x00, 0x0B, 0x00, 0x00, 0x00, // mov dword ptr [rax], 0x0B (divide by 1)
+        0xB8, 0x20, 0x03, 0xE0, 0xFE,       // mov eax, 0xFEE0_0320 (LAPIC LVT Timer)
+        0xC7, 0x00, TIMER_VECTOR, 0x00, 0x00, 0x00, // mov dword ptr [rax], 0x20 (one-shot, unmasked)
+        0xB8, 0x80, 0x03, 0xE0, 0xFE,       // mov eax, 0xFEE0_0380 (LAPIC TICR)
+        0xC7, 0x00, 0x40, 0x42, 0x0F, 0x00, // mov dword ptr [rax], 1_000_000 (0x000F_4240)
+        0xFB,                               // sti
+        // wait_loop:
+        0xF4,                               // hlt
+        0xB8, 0x00, 0x61, 0x00, 0x00,       // mov eax, 0x6100 (FLAG_ADDR)
+        0x80, 0x38, 0x01,                   // cmp byte ptr [rax], 1
+        0x75, 0xF5,                         // jne wait_loop (-11)
+        0xBA, 0x10, 0x05, 0x00, 0x00,       // mov edx, 0x0510
+        0x31, 0xC0,                         // xor eax, eax
+        0xEE,                               // out dx, al
+    ];
+
+    #[rustfmt::skip]
+    let guest_isr: &[u8] = &[
+        0x50,                               // push rax
+        0x52,                               // push rdx
+        0xBA, 0xF8, 0x03, 0x00, 0x00,       // mov edx, 0x03F8 (COM1 THR)
+        0xB0, b'T', 0xEE,
+        0xB0, b'I', 0xEE,
+        0xB0, b'C', 0xEE,
+        0xB0, b'K', 0xEE,
+        0xB0, b'\n', 0xEE,
+        0xB8, 0x00, 0x61, 0x00, 0x00,       // mov eax, 0x6100 (FLAG_ADDR)
+        0xC6, 0x00, 0x01,                   // mov byte ptr [rax], 1
+        0xB8, 0xB0, 0x00, 0xE0, 0xFE,       // mov eax, 0xFEE0_00B0 (LAPIC EOI)
+        0xC7, 0x00, 0x00, 0x00, 0x00, 0x00, // mov dword ptr [rax], 0
+        0x5A,                               // pop rdx
+        0x58,                               // pop rax
+        0x48, 0xCF,                         // iretq
+    ];
+
+    mem.write_at(CODE_ADDR as usize, guest_main)
+        .expect("write LAPIC timer guest main");
+    mem.write_at(ISR_ADDR as usize, guest_isr)
+        .expect("write LAPIC timer guest ISR");
+
+    vm.map_memory(0, 0x0000, mem, MemoryPermissions::READ_WRITE_EXEC)
+        .expect("map guest RAM");
+
+    let mut vcpu = vm.create_vcpu(0).expect("create vcpu 0");
+    let mut sregs = configure_long_mode_sregs(vcpu.get_sregs().expect("sregs"), PML4_ADDR, GDT_ADDR);
+    sregs.idt = DescriptorTable {
+        base: IDT_ADDR,
+        limit: 0x0FFF,
+    };
+    vcpu.set_sregs(&sregs).expect("set 64-bit sregs with IDT");
+    vcpu.set_regs(&StandardRegs {
+        rip: CODE_ADDR,
+        rsp: STACK_TOP,
+        rflags: 0x0002,
+        ..StandardRegs::default()
+    })
+    .expect("set initial 64-bit regs");
+
+    let mut pio_bus = PortIoBus::new();
+    let sink = attach_com1_uart(&mut pio_bus);
+    let mut clean_exit = false;
+
+    for _ in 0..DEFAULT_MAX_EXITS {
+        match vcpu.run().expect("run LAPIC one-shot timer guest") {
+            VmExit::Pio {
+                direction: IoDirection::Out,
+                port,
+                size,
+                value,
+            } => {
+                if port == TEST_EXIT_PORT {
+                    clean_exit = true;
+                    break;
+                }
+                pio_bus.write(port, size, value);
+            }
+            VmExit::IoapicEoi { .. } => {}
+            VmExit::Hlt => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            other => {
+                panic!("unexpected VmExit in assert_lapic_oneshot_timer_wakes_hlt_and_prints_tick: {other:?}")
+            }
+        }
+    }
+
+    assert!(
+        clean_exit,
+        "LAPIC one-shot timer guest must wake from HLT, run ISR, and exit cleanly"
+    );
+    let output = sink.snapshot();
+    assert_eq!(output, b"TICK\n");
+    output
 }
 
 /// Applies the 64-bit long-mode control registers, GDT, and segment selectors used by the test.
@@ -607,5 +1179,28 @@ mod tests {
             Ok(0x0000_0000_CAFE_BABE)
         );
         assert!(inject_pio_in_rax(base, 3, 0).is_err());
+    }
+
+    #[test]
+    fn page_tables_and_idt_gate_encode_ioapic_lapic_and_64bit_vectors() {
+        let mem = HostMemory::new_zeroed(9 * 4096).expect("alloc");
+        setup_long_mode_page_tables_and_gdt(&mem, Some(0x8000));
+        write_idt_gate_64(&mem, 0x7000, 0x24, 0x08, 0x0000_0000_0000_4300);
+
+        let mut buf = [0_u8; 8];
+        mem.read_at(0x2000 + 3 * 8, &mut buf).unwrap();
+        assert_eq!(u64::from_le_bytes(buf), 0x8003);
+
+        mem.read_at(0x8000 + 502 * 8, &mut buf).unwrap();
+        assert_eq!(u64::from_le_bytes(buf), 0xFEC0_009B);
+
+        mem.read_at(0x8000 + 503 * 8, &mut buf).unwrap();
+        assert_eq!(u64::from_le_bytes(buf), 0xFEE0_009B);
+
+        let mut gate = [0_u8; 16];
+        mem.read_at(0x7000 + 0x24 * 16, &mut gate).unwrap();
+        assert_eq!(u16::from_le_bytes([gate[0], gate[1]]), 0x4300);
+        assert_eq!(u16::from_le_bytes([gate[2], gate[3]]), 0x0008);
+        assert_eq!(gate[5], 0x8E);
     }
 }

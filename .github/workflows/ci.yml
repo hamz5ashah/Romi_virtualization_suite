@@ -150,6 +150,90 @@ jobs:
             printf -- '- **Guest Output:** `%s`\n' "${guest_line}"
             printf -- '- **Cargo Result:** `%s`\n' "${result_line}"
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Run 64-bit MMIO read/write width guest test on KVM (M1-03, requires ROMI_REQUIRE_HV=1)
+        if: matrix.os == 'ubuntu-24.04'
+        env:
+          ROMI_REQUIRE_HV: "1"
+        run: |
+          set -o pipefail
+          if [ -e /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+            cargo test -p romi-hv --test mmio_guest -- --nocapture 2>&1 | tee mmio-guest.log
+          else
+            echo "SKIPPED: /dev/kvm does not exist or is not rw on ubuntu-24.04; M1-03 MMIO cannot run." | tee mmio-guest.log
+            exit 1
+          fi
+          if ! grep -Fq 'running 1 test' mmio-guest.log; then
+            echo "ERROR: mmio-guest.log is missing 'running 1 test' — KVM MMIO guest test did not run." >&2
+            exit 1
+          fi
+          if ! grep -Fxq 'GUEST OUTPUT: "MMIO64\n"' mmio-guest.log; then
+            echo "ERROR: mmio-guest.log is missing 'GUEST OUTPUT: \"MMIO64\\n\"' — KVM MMIO output evidence is absent." >&2
+            exit 1
+          fi
+          guest_line=$(grep -Fx 'GUEST OUTPUT: "MMIO64\n"' mmio-guest.log | head -n 1)
+          result_line=$(grep -F 'test result:' mmio-guest.log | tail -n 1 || true)
+          {
+            printf '### M1-03 MMIO widths evidence (%s)\n' "${{ matrix.os }}"
+            printf -- '- **OS:** `%s`\n' "${{ matrix.os }}"
+            printf -- '- **Guest Output:** `%s`\n' "${guest_line}"
+            printf -- '- **Cargo Result:** `%s`\n' "${result_line}"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Run UART THRE IRQ4 wakeup guest test on KVM (M1-03, requires ROMI_REQUIRE_HV=1)
+        if: matrix.os == 'ubuntu-24.04'
+        env:
+          ROMI_REQUIRE_HV: "1"
+        run: |
+          set -o pipefail
+          if [ -e /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+            cargo test -p romi-hv --test interrupt_guest -- --exact uart_thre_irq_wakes_hlt_and_prints_irq --nocapture 2>&1 | tee irq-guest.log
+          else
+            echo "SKIPPED: /dev/kvm does not exist or is not rw on ubuntu-24.04; M1-03 IRQ cannot run." | tee irq-guest.log
+            exit 1
+          fi
+          if ! grep -Fq 'running 1 test' irq-guest.log; then
+            echo "ERROR: irq-guest.log is missing 'running 1 test' — KVM IRQ guest test did not run." >&2
+            exit 1
+          fi
+          if ! grep -Fxq 'GUEST OUTPUT: "IRQ\n"' irq-guest.log; then
+            echo "ERROR: irq-guest.log is missing 'GUEST OUTPUT: \"IRQ\\n\"' — KVM IRQ output evidence is absent." >&2
+            exit 1
+          fi
+          guest_line=$(grep -Fx 'GUEST OUTPUT: "IRQ\n"' irq-guest.log | head -n 1)
+          result_line=$(grep -F 'test result:' irq-guest.log | tail -n 1 || true)
+          {
+            printf '### M1-03 UART IRQ4 evidence (%s)\n' "${{ matrix.os }}"
+            printf -- '- **OS:** `%s`\n' "${{ matrix.os }}"
+            printf -- '- **Guest Output:** `%s`\n' "${guest_line}"
+            printf -- '- **Cargo Result:** `%s`\n' "${result_line}"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Run LAPIC one-shot timer wakeup guest test on KVM (M1-03, requires ROMI_REQUIRE_HV=1)
+        if: matrix.os == 'ubuntu-24.04'
+        env:
+          ROMI_REQUIRE_HV: "1"
+        run: |
+          set -o pipefail
+          if [ -e /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+            cargo test -p romi-hv --test interrupt_guest -- --exact lapic_oneshot_timer_wakes_hlt_and_prints_tick --nocapture 2>&1 | tee tick-guest.log
+          else
+            echo "SKIPPED: /dev/kvm does not exist or is not rw on ubuntu-24.04; M1-03 timer cannot run." | tee tick-guest.log
+            exit 1
+          fi
+          if ! grep -Fq 'running 1 test' tick-guest.log; then
+            echo "ERROR: tick-guest.log is missing 'running 1 test' — KVM LAPIC timer test did not run." >&2
+            exit 1
+          fi
+          if ! grep -Fxq 'GUEST OUTPUT: "TICK\n"' tick-guest.log; then
+            echo "ERROR: tick-guest.log is missing 'GUEST OUTPUT: \"TICK\\n\"' — KVM LAPIC timer output evidence is absent." >&2
+            exit 1
+          fi
+          guest_line=$(grep -Fx 'GUEST OUTPUT: "TICK\n"' tick-guest.log | head -n 1)
+          result_line=$(grep -F 'test result:' tick-guest.log | tail -n 1 || true)
+          {
+            printf '### M1-03 LAPIC timer evidence (%s)\n' "${{ matrix.os }}"
+            printf -- '- **OS:** `%s`\n' "${{ matrix.os }}"
+            printf -- '- **Guest Output:** `%s`\n' "${guest_line}"
+            printf -- '- **Cargo Result:** `%s`\n' "${result_line}"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Diagnose HypervisorPlatform feature and WHvGetCapability on Windows
         if: matrix.os == 'windows-2025'
         shell: pwsh
@@ -343,6 +427,147 @@ jobs:
           }
           @(
             "### M1-02 UART evidence (${{ matrix.os }})"
+            "- **OS:** ``${{ matrix.os }}``"
+            "- **Hypervisor Diagnostic:**"
+            ($diagLines | ForEach-Object { "  - ``$_``" })
+            "- **Guest Output:** ``$($guestLine.Trim())``"
+            "- **Cargo Result:** ``$resultText``"
+          ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+      - name: Run 64-bit MMIO read/write width guest test on WHP (M1-03, requires ROMI_REQUIRE_HV=1)
+        if: matrix.os == 'windows-2025'
+        shell: pwsh
+        env:
+          ROMI_REQUIRE_HV: "1"
+        run: |
+          $ErrorActionPreference = 'Continue'
+          cargo test -p romi-hv --test mmio_guest -- --nocapture 2>&1 |
+            ForEach-Object {
+              if ($_ -is [System.Management.Automation.ErrorRecord]) {
+                $_.ToString()
+              } else {
+                $_
+              }
+            } |
+            Tee-Object -FilePath mmio-guest.log
+          $testExit = $LASTEXITCODE
+          if ($testExit -ne 0) {
+            Write-Error "ERROR: cargo test for mmio_guest failed with exit code $testExit."
+            exit $testExit
+          }
+          $logLines = @(Get-Content -Path mmio-guest.log)
+          $hasRunning = $logLines | Where-Object { $_.Contains('running 1 test') } | Select-Object -First 1
+          if (-not $hasRunning) {
+            Write-Error "ERROR: mmio-guest.log is missing 'running 1 test' — WHP MMIO guest test did not run."
+            exit 1
+          }
+          $guestLine = $logLines | Where-Object { $_.Trim() -eq 'GUEST OUTPUT: "MMIO64\n"' } | Select-Object -First 1
+          if (-not $guestLine) {
+            Write-Error 'ERROR: mmio-guest.log is missing ''GUEST OUTPUT: "MMIO64\n"'' — WHP MMIO output evidence is absent.'
+            exit 1
+          }
+          $resultLine = $logLines | Where-Object { $_.Contains('test result:') } | Select-Object -Last 1
+          $resultText = if ($resultLine) { $resultLine.Trim() } else { 'missing test result line' }
+          $diagLines = if (Test-Path whp-diag.txt) {
+            @(Get-Content -Path whp-diag.txt)
+          } else {
+            @('WHvGetCapability(WHvCapabilityCodeHypervisorPresent) diagnostic output unavailable')
+          }
+          @(
+            "### M1-03 MMIO widths evidence (${{ matrix.os }})"
+            "- **OS:** ``${{ matrix.os }}``"
+            "- **Hypervisor Diagnostic:**"
+            ($diagLines | ForEach-Object { "  - ``$_``" })
+            "- **Guest Output:** ``$($guestLine.Trim())``"
+            "- **Cargo Result:** ``$resultText``"
+          ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+      - name: Run UART THRE IRQ4 wakeup guest test on WHP (M1-03, requires ROMI_REQUIRE_HV=1)
+        if: matrix.os == 'windows-2025'
+        shell: pwsh
+        env:
+          ROMI_REQUIRE_HV: "1"
+        run: |
+          $ErrorActionPreference = 'Continue'
+          cargo test -p romi-hv --test interrupt_guest -- --exact uart_thre_irq_wakes_hlt_and_prints_irq --nocapture 2>&1 |
+            ForEach-Object {
+              if ($_ -is [System.Management.Automation.ErrorRecord]) {
+                $_.ToString()
+              } else {
+                $_
+              }
+            } |
+            Tee-Object -FilePath irq-guest.log
+          $testExit = $LASTEXITCODE
+          if ($testExit -ne 0) {
+            Write-Error "ERROR: cargo test for interrupt_guest (IRQ4) failed with exit code $testExit."
+            exit $testExit
+          }
+          $logLines = @(Get-Content -Path irq-guest.log)
+          $hasRunning = $logLines | Where-Object { $_.Contains('running 1 test') } | Select-Object -First 1
+          if (-not $hasRunning) {
+            Write-Error "ERROR: irq-guest.log is missing 'running 1 test' — WHP IRQ4 guest test did not run."
+            exit 1
+          }
+          $guestLine = $logLines | Where-Object { $_.Trim() -eq 'GUEST OUTPUT: "IRQ\n"' } | Select-Object -First 1
+          if (-not $guestLine) {
+            Write-Error 'ERROR: irq-guest.log is missing ''GUEST OUTPUT: "IRQ\n"'' — WHP IRQ output evidence is absent.'
+            exit 1
+          }
+          $resultLine = $logLines | Where-Object { $_.Contains('test result:') } | Select-Object -Last 1
+          $resultText = if ($resultLine) { $resultLine.Trim() } else { 'missing test result line' }
+          $diagLines = if (Test-Path whp-diag.txt) {
+            @(Get-Content -Path whp-diag.txt)
+          } else {
+            @('WHvGetCapability(WHvCapabilityCodeHypervisorPresent) diagnostic output unavailable')
+          }
+          @(
+            "### M1-03 UART IRQ4 evidence (${{ matrix.os }})"
+            "- **OS:** ``${{ matrix.os }}``"
+            "- **Hypervisor Diagnostic:**"
+            ($diagLines | ForEach-Object { "  - ``$_``" })
+            "- **Guest Output:** ``$($guestLine.Trim())``"
+            "- **Cargo Result:** ``$resultText``"
+          ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+      - name: Run LAPIC one-shot timer wakeup guest test on WHP (M1-03, requires ROMI_REQUIRE_HV=1)
+        if: matrix.os == 'windows-2025'
+        shell: pwsh
+        env:
+          ROMI_REQUIRE_HV: "1"
+        run: |
+          $ErrorActionPreference = 'Continue'
+          cargo test -p romi-hv --test interrupt_guest -- --exact lapic_oneshot_timer_wakes_hlt_and_prints_tick --nocapture 2>&1 |
+            ForEach-Object {
+              if ($_ -is [System.Management.Automation.ErrorRecord]) {
+                $_.ToString()
+              } else {
+                $_
+              }
+            } |
+            Tee-Object -FilePath tick-guest.log
+          $testExit = $LASTEXITCODE
+          if ($testExit -ne 0) {
+            Write-Error "ERROR: cargo test for interrupt_guest (LAPIC timer) failed with exit code $testExit."
+            exit $testExit
+          }
+          $logLines = @(Get-Content -Path tick-guest.log)
+          $hasRunning = $logLines | Where-Object { $_.Contains('running 1 test') } | Select-Object -First 1
+          if (-not $hasRunning) {
+            Write-Error "ERROR: tick-guest.log is missing 'running 1 test' — WHP LAPIC timer test did not run."
+            exit 1
+          }
+          $guestLine = $logLines | Where-Object { $_.Trim() -eq 'GUEST OUTPUT: "TICK\n"' } | Select-Object -First 1
+          if (-not $guestLine) {
+            Write-Error 'ERROR: tick-guest.log is missing ''GUEST OUTPUT: "TICK\n"'' — WHP LAPIC timer output evidence is absent.'
+            exit 1
+          }
+          $resultLine = $logLines | Where-Object { $_.Contains('test result:') } | Select-Object -Last 1
+          $resultText = if ($resultLine) { $resultLine.Trim() } else { 'missing test result line' }
+          $diagLines = if (Test-Path whp-diag.txt) {
+            @(Get-Content -Path whp-diag.txt)
+          } else {
+            @('WHvGetCapability(WHvCapabilityCodeHypervisorPresent) diagnostic output unavailable')
+          }
+          @(
+            "### M1-03 LAPIC timer evidence (${{ matrix.os }})"
             "- **OS:** ``${{ matrix.os }}``"
             "- **Hypervisor Diagnostic:**"
             ($diagLines | ForEach-Object { "  - ``$_``" })

@@ -186,11 +186,16 @@ test('repository artifacts exist on disk: ADRs 0001-0008, threat model, CI, virt
     'crates/romi-devices/Cargo.toml',
     'crates/romi-devices/src/lib.rs',
     'crates/romi-devices/src/pio.rs',
+    'crates/romi-devices/src/mmio.rs',
+    'crates/romi-devices/src/ioapic.rs',
+    'crates/romi-devices/src/pic.rs',
+    'crates/romi-devices/src/pit.rs',
     'crates/romi-devices/src/uart.rs',
     'crates/romi-hv/Cargo.toml',
     'crates/romi-hv/src/lib.rs',
     'crates/romi-hv/src/error.rs',
     'crates/romi-hv/src/memory.rs',
+    'crates/romi-hv/src/mmio_decode.rs',
     'crates/romi-hv/src/regs.rs',
     'crates/romi-hv/src/traits.rs',
     'crates/romi-hv/src/conformance.rs',
@@ -201,6 +206,8 @@ test('repository artifacts exist on disk: ADRs 0001-0008, threat model, CI, virt
     'crates/romi-hv/tests/whp_guest.rs',
     'crates/romi-hv/tests/long_mode_guest.rs',
     'crates/romi-hv/tests/uart_guest.rs',
+    'crates/romi-hv/tests/mmio_guest.rs',
+    'crates/romi-hv/tests/interrupt_guest.rs',
     'crates/romi-hv/tests/public_api.rs',
     'docs/third-party.md',
     'docs/threat-model/v1.md',
@@ -216,6 +223,7 @@ test('repository artifacts exist on disk: ADRs 0001-0008, threat model, CI, virt
     'docs/adr/ADR-0008-kvm-whp-ffi-strategy.md',
     'docs/adr/ADR-0009-interrupts-and-timers-strategy.md',
     'docs/adr/ADR-0010-ci-guest-linux-kernel-and-initramfs.md',
+    'docs/adr/ADR-0011-whp-mmio-instruction-decoding.md',
     'tools/deny.toml',
     '.github/workflows/ci.yml',
     '.github/workflows/format.yml',
@@ -320,9 +328,17 @@ test('CI workflow pins every uses: entry to a 40-char commit SHA, checks /dev/kv
     '--test whp_guest',
     '--test long_mode_guest',
     '--test uart_guest',
+    '--test mmio_guest',
+    '--test interrupt_guest',
     'OK64\\n',
     'UART\\n',
+    'MMIO64\\n',
+    'IRQ\\n',
+    'TICK\\n',
     'M1-02 UART evidence',
+    'M1-03 MMIO widths evidence',
+    'M1-03 UART IRQ4 evidence',
+    'M1-03 LAPIC timer evidence',
     'ROMI_REQUIRE_HV',
     '--nocapture',
     'SKIPPED:',
@@ -599,9 +615,14 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
   const forbidModules = [
     'crates/romi-devices/src/lib.rs',
     'crates/romi-devices/src/pio.rs',
+    'crates/romi-devices/src/mmio.rs',
+    'crates/romi-devices/src/ioapic.rs',
+    'crates/romi-devices/src/pic.rs',
+    'crates/romi-devices/src/pit.rs',
     'crates/romi-devices/src/uart.rs',
     'crates/romi-hv/src/error.rs',
     'crates/romi-hv/src/memory.rs',
+    'crates/romi-hv/src/mmio_decode.rs',
     'crates/romi-hv/src/regs.rs',
     'crates/romi-hv/src/traits.rs',
     'crates/romi-hv/src/conformance.rs',
@@ -610,6 +631,8 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
     'crates/romi-hv/tests/whp_guest.rs',
     'crates/romi-hv/tests/long_mode_guest.rs',
     'crates/romi-hv/tests/uart_guest.rs',
+    'crates/romi-hv/tests/mmio_guest.rs',
+    'crates/romi-hv/tests/interrupt_guest.rs',
     'crates/romi-hv/tests/public_api.rs',
   ];
   for (const rel of forbidModules) {
@@ -626,6 +649,10 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
   assert.equal(kvmRs.match(/STUB\(romi\):[a-z0-9-]+/g), null, 'kvm.rs should have zero STUB(romi) markers after M0-09 implementation');
   assert.ok(kvmRs.includes('SAFETY:'), 'kvm.rs must document every unsafe block with a SAFETY comment');
   assert.ok(kvmRs.includes('KVM_CHECK_EXTENSION'), 'kvm.rs must audit and support KVM_CHECK_EXTENSION');
+  assert.ok(kvmRs.includes('KVM_CAP_SPLIT_IRQCHIP'), 'kvm.rs must support KVM_CAP_SPLIT_IRQCHIP for M1-03');
+  assert.ok(kvmRs.includes('KVM_SIGNAL_MSI'), 'kvm.rs must support KVM_SIGNAL_MSI for M1-03');
+  assert.ok(kvmRs.includes('KVM_EXIT_IOAPIC_EOI'), 'kvm.rs must handle KVM_EXIT_IOAPIC_EOI');
+  assert.ok(kvmRs.includes('complete_mmio_read'), 'kvm.rs must implement complete_mmio_read');
   assert.ok(kvmRs.includes('UnsupportedApiVersion'), 'kvm.rs must return typed UnsupportedApiVersion');
   assert.ok(kvmRs.includes('EINVAL in '), 'kvm.rs BackendFailure must format errno name and failing ioctl');
   assert.equal(
@@ -644,10 +671,10 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
   );
 
   const whpRs = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/src/whp.rs'), 'utf8');
-  assert.deepEqual(
+  assert.equal(
     whpRs.match(/STUB\(romi\):[a-z0-9-]+/g),
-    ['STUB(romi):hv-whp-mmio-size', 'STUB(romi):hv-whp-mmio-value'],
-    'whp.rs must mark fixed MemoryAccess size/value with STUB(romi) markers until M1 instruction decoding'
+    null,
+    'whp.rs should have zero STUB(romi) markers after M1-03 MMIO decoder implementation'
   );
   assert.equal(whpRs.match(/#!?\[allow\(/g)?.length ?? 0, 1, 'whp.rs may only have the top-level #![allow(unsafe_code)]');
   assert.ok(whpRs.includes('SAFETY:'), 'whp.rs must document every unsafe block with a SAFETY comment');
@@ -663,6 +690,12 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
     'WHvRunVirtualProcessor',
     'WHvGetVirtualProcessorRegisters',
     'WHvSetVirtualProcessorRegisters',
+    'WHvRequestInterrupt',
+    'WHvPartitionPropertyCodeLocalApicEmulationMode',
+    'WHvX64LocalApicEmulationModeXApic',
+    'WHvRunVpExitReasonX64ApicEoi',
+    'decode_mmio_mov',
+    'complete_mmio_read',
   ]) {
     assert.ok(whpRs.includes(whpSymbol), `whp.rs must use ${whpSymbol}`);
   }
@@ -695,15 +728,51 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
     'uart_guest.rs must run shared assert_real_mode_uart_lsr_polling_and_hlt and print GUEST OUTPUT'
   );
 
+  const mmioGuestTest = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/tests/mmio_guest.rs'), 'utf8');
+  assert.ok(
+    mmioGuestTest.includes('assert_mmio_read_write_widths') &&
+      mmioGuestTest.includes('ROMI_REQUIRE_HV') &&
+      mmioGuestTest.includes('eprintln!("GUEST OUTPUT:'),
+    'mmio_guest.rs must run shared assert_mmio_read_write_widths and print GUEST OUTPUT'
+  );
+
+  const interruptGuestTest = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/tests/interrupt_guest.rs'), 'utf8');
+  assert.ok(
+    interruptGuestTest.includes('assert_uart_thre_irq_wakes_hlt_and_prints_irq') &&
+      interruptGuestTest.includes('assert_lapic_oneshot_timer_wakes_hlt_and_prints_tick') &&
+      interruptGuestTest.includes('ROMI_REQUIRE_HV') &&
+      interruptGuestTest.includes('eprintln!("GUEST OUTPUT:'),
+    'interrupt_guest.rs must run both shared IRQ4 & LAPIC timer tests and print GUEST OUTPUT'
+  );
+
+  const devicesLibRs = fs.readFileSync(path.join(repoRoot, 'crates/romi-devices/src/lib.rs'), 'utf8');
+  assert.ok(
+    devicesLibRs.includes('MmioBus') &&
+      devicesLibRs.includes('Ioapic') &&
+      devicesLibRs.includes('Pit8254') &&
+      devicesLibRs.includes('Pic8259') &&
+      devicesLibRs.includes('PortIoBus') &&
+      devicesLibRs.includes('Uart16550'),
+    'crates/romi-devices/src/lib.rs must export MmioBus, Ioapic, Pit8254, Pic8259, PortIoBus, and Uart16550'
+  );
+
   const conformanceRs = fs.readFileSync(path.join(repoRoot, 'crates/romi-hv/src/conformance.rs'), 'utf8');
   assert.ok(
     conformanceRs.includes('assert_long_mode_com1_pio_and_hlt') &&
       conformanceRs.includes('b"OK64\\n"') &&
       conformanceRs.includes('run_until_halt') &&
       conformanceRs.includes('assert_real_mode_uart_lsr_polling_and_hlt') &&
+      conformanceRs.includes('assert_mmio_read_write_widths') &&
+      conformanceRs.includes('b"MMIO64\\n"') &&
+      conformanceRs.includes('assert_uart_thre_irq_wakes_hlt_and_prints_irq') &&
+      conformanceRs.includes('b"IRQ\\n"') &&
+      conformanceRs.includes('assert_lapic_oneshot_timer_wakes_hlt_and_prints_tick') &&
+      conformanceRs.includes('b"TICK\\n"') &&
       conformanceRs.includes('PortIoBus') &&
+      conformanceRs.includes('MmioBus') &&
+      conformanceRs.includes('Ioapic') &&
       conformanceRs.includes('Uart16550'),
-    'conformance.rs must route tests through PortIoBus + Uart16550 + run_until_halt and test LSR polling + OK64\\n'
+    'conformance.rs must route M1-02 and M1-03 tests through PortIoBus, MmioBus, Ioapic, and Uart16550'
   );
 
   const thirdPartyMd = fs.readFileSync(path.join(repoRoot, 'docs/third-party.md'), 'utf8');
@@ -718,13 +787,15 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
       statusMd.includes('48307294230') &&
       statusMd.includes('48685424834') &&
       statusMd.includes('48708198487') &&
+      statusMd.includes('48732973662') &&
       statusMd.includes('M1-01') &&
       statusMd.includes('M1-02') &&
-      statusMd.includes('NOT a hypervisor backend') &&
-      statusMd.includes('STUB(romi):hv-whp-mmio-size') &&
-      statusMd.includes('STUB(romi):hv-whp-mmio-value'),
-    'STATUS.md must link runs, track M1-01/M1-02, note mock is not a backend, and track WHP MMIO stubs in the ledger'
+      statusMd.includes('M1-03') &&
+      statusMd.includes('NOT a hypervisor backend'),
+    'STATUS.md must link runs, track M1-01/M1-02/M1-03, and note mock is not a backend'
   );
+  assert.equal(statusMd.includes('STUB(romi):hv-whp-mmio-size'), false, 'STATUS.md must remove resolved hv-whp-mmio-size stub');
+  assert.equal(statusMd.includes('STUB(romi):hv-whp-mmio-value'), false, 'STATUS.md must remove resolved hv-whp-mmio-value stub');
 
   const { STATUS_ITEMS, STUB_LEDGER } = await import('./status');
 
@@ -734,14 +805,19 @@ test('crates/romi-hv gates windows-sys to Windows only, forbids unsafe outside k
   const m10 = STATUS_ITEMS.find((i) => i.id === 'M0-10');
   const m11 = STATUS_ITEMS.find((i) => i.id === 'M1-01');
   const m12 = STATUS_ITEMS.find((i) => i.id === 'M1-02');
+  const m13 = STATUS_ITEMS.find((i) => i.id === 'M1-03');
   assert.equal(m06?.status, 'In progress');
   assert.equal(m08?.status, 'Done (tested)');
   assert.equal(m09?.status, 'Done (tested)');
   assert.equal(m10?.status, 'Done (tested)');
   assert.equal(m11?.status, 'Done (tested)');
-  assert.equal(m12?.status, 'In progress');
-  assert.ok(STUB_LEDGER.some((s) => s.marker === 'STUB(romi):hv-whp-mmio-size'));
-  assert.ok(STUB_LEDGER.some((s) => s.marker === 'STUB(romi):hv-whp-mmio-value'));
+  assert.equal(m12?.status, 'Done (tested)');
+  assert.equal(m13?.status, 'In progress');
+  assert.equal(
+    STUB_LEDGER.some((s) => s.marker === 'STUB(romi):hv-whp-mmio-size' || s.marker === 'STUB(romi):hv-whp-mmio-value'),
+    false,
+    'Resolved WHP MMIO stub markers must not remain in STUB_LEDGER'
+  );
 });
 
 test('zero hardcoded hex colors remain in design-studio components and views', () => {
@@ -982,3 +1058,89 @@ test('repository has zero disallowed SPDX license claims on Romi code and zero l
   assert.throws(() => assertNoSensitiveFilenameOrSecret('src/leak.txt', 'token=' + 'ghp' + '_example123'));
   assert.throws(() => assertNoSensitiveFilenameOrSecret('src/leak.txt', 'token=' + 'github_' + 'pat_example123'));
 });
+
+function isForbiddenGuestArtifactPath(relPath: string): boolean {
+  const normalized = relPath.replace(/\\/g, '/');
+  const base = path.posix.basename(normalized);
+  return (
+    base === 'bzImage' ||
+    base === 'vmlinux' ||
+    base.endsWith('.cpio') ||
+    base.endsWith('.cpio.gz') ||
+    base.endsWith('.img')
+  );
+}
+
+test('ADR-0009, ADR-0010, and ADR-0011 are Accepted with all owner conditions recorded', () => {
+  const adr09 = fs.readFileSync(path.join(repoRoot, 'docs/adr/ADR-0009-interrupts-and-timers-strategy.md'), 'utf8');
+  assert.match(adr09, /\*\*Status\*\*:\s*Accepted\s*\(2026-12-11,\s*Syed Hamza Ali Shah\)/);
+  for (const requiredPhrase of [
+    'Option 3',
+    'M1-02',
+    'M1-03',
+    'M1-04',
+    'edge-triggered legacy IRQs and MSI only',
+    'WHV_INTERRUPT_TYPE',
+    'no `ExtINT`',
+    'ACPI MADT',
+    'IRQ0 -> GSI2',
+  ]) {
+    assert.ok(adr09.includes(requiredPhrase), `ADR-0009 must record accepted condition: ${requiredPhrase}`);
+  }
+
+  const adr10 = fs.readFileSync(path.join(repoRoot, 'docs/adr/ADR-0010-ci-guest-linux-kernel-and-initramfs.md'), 'utf8');
+  assert.match(adr10, /\*\*Status\*\*:\s*Accepted\s*\(2026-12-11,\s*Syed Hamza Ali Shah\)/);
+  for (const requiredPhrase of [
+    'Option C',
+    'TODO',
+    'sha256sums.asc',
+    'fail immediately on mismatch',
+    'make tinyconfig',
+    'merge_config.sh',
+    'CONFIG_TTY',
+    'CONFIG_RD_GZIP',
+    '-nostdlib -static',
+    'bzImage',
+    'vmlinux',
+    '*.cpio',
+    '*.cpio.gz',
+    '*.img',
+  ]) {
+    assert.ok(adr10.includes(requiredPhrase), `ADR-0010 must record accepted condition: ${requiredPhrase}`);
+  }
+
+  const adr11 = fs.readFileSync(path.join(repoRoot, 'docs/adr/ADR-0011-whp-mmio-instruction-decoding.md'), 'utf8');
+  assert.match(adr11, /\*\*Status\*\*:\s*Accepted\s*\(2026-12-11,\s*Syed Hamza Ali Shah/);
+  assert.ok(adr11.includes('WinHvEmulation') && adr11.includes('Option 2'), 'ADR-0011 must compare WinHvEmulation vs Option 2 MOV decoder');
+});
+
+test('.gitignore excludes guest kernel/initramfs/disk binaries and zero such artifacts are tracked in repo', () => {
+  const gitignore = fs.readFileSync(path.join(repoRoot, '.gitignore'), 'utf8');
+  const ignoreLines = new Set(
+    gitignore
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && !line.startsWith('#'))
+  );
+  for (const pattern of ['bzImage', 'vmlinux', '*.cpio', '*.cpio.gz', '*.img']) {
+    assert.ok(ignoreLines.has(pattern), `.gitignore must exclude ${pattern}`);
+  }
+
+  const files = listTrackedOrRepoFiles(repoRoot);
+  for (const rel of files) {
+    assert.equal(
+      isForbiddenGuestArtifactPath(rel),
+      false,
+      `Forbidden binary guest kernel/initramfs/disk artifact tracked in repository: ${rel}`
+    );
+  }
+
+  // Negative checks proving the tracker gate catches regressions.
+  assert.equal(isForbiddenGuestArtifactPath('fixtures/bzImage'), true);
+  assert.equal(isForbiddenGuestArtifactPath('vmlinux'), true);
+  assert.equal(isForbiddenGuestArtifactPath('out/initramfs.cpio'), true);
+  assert.equal(isForbiddenGuestArtifactPath('out/initramfs.cpio.gz'), true);
+  assert.equal(isForbiddenGuestArtifactPath('disks/rootfs.img'), true);
+  assert.equal(isForbiddenGuestArtifactPath('crates/romi-hv/src/kvm.rs'), false);
+});
+

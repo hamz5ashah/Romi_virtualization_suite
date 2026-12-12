@@ -8,6 +8,7 @@
 pub mod conformance;
 pub mod error;
 pub mod memory;
+pub mod mmio_decode;
 pub mod regs;
 pub mod traits;
 
@@ -24,7 +25,11 @@ pub use error::{HvError, HvResult};
 #[cfg(target_os = "linux")]
 pub use kvm::{KvmHypervisor, KvmVcpu, KvmVm};
 pub use memory::{validate_mapping, HostMemory, MemoryPermissions, MemoryRegion};
+pub use mmio_decode::{apply_mmio_read_to_regs, decode_mmio_mov, GpReg, MmioDecodedOp};
 pub use regs::{check_sregs_kernel_rules, DescriptorTable, SegmentReg, SpecialRegs, StandardRegs};
-pub use traits::{Hypervisor, IoDirection, Vcpu, VirtualMachine, VmExit};
+pub use traits::{
+    Hypervisor, InterruptDeliveryMode, InterruptDestinationMode, InterruptMessage,
+    InterruptTriggerMode, IoDirection, Vcpu, VirtualMachine, VmConfig, VmExit,
+};
 #[cfg(target_os = "windows")]
 pub use whp::{WhpHypervisor, WhpVcpu, WhpVm};

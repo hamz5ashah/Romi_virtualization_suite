@@ -348,6 +348,20 @@ impl<S: SerialSink> PortIoDevice for Uart16550<S> {
     }
 }
 
+impl<S: SerialSink> PortIoDevice for Arc<Mutex<Uart16550<S>>> {
+    fn port_read(&mut self, offset: u16, size: u8) -> u32 {
+        self.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .port_read(offset, size)
+    }
+
+    fn port_write(&mut self, offset: u16, size: u8, value: u32) {
+        self.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .port_write(offset, size, value);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
