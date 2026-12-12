@@ -1461,8 +1461,12 @@ mod tests {
 
     #[test]
     fn contains_romi_init_ok_handles_crlf_and_serial_tail_bounds() {
-        assert!(contains_romi_init_ok(b"[    0.42] Run /init\r\nROMI INIT OK\r\n"));
-        assert!(!contains_romi_init_ok(b"[    0.42] Kernel panic - not syncing"));
+        assert!(contains_romi_init_ok(
+            b"[    0.42] Run /init\r\nROMI INIT OK\r\n"
+        ));
+        assert!(!contains_romi_init_ok(
+            b"[    0.42] Kernel panic - not syncing"
+        ));
         assert_eq!(format_serial_tail(b"abcdef", 4), "cdef");
         assert_eq!(format_serial_tail(b"abc", 10), "abc");
     }

@@ -2,7 +2,9 @@
 
 use crate::error::{HvError, HvResult};
 use crate::memory::HostMemory;
-use crate::regs::{check_sregs_kernel_rules, DescriptorTable, SegmentReg, SpecialRegs, StandardRegs};
+use crate::regs::{
+    check_sregs_kernel_rules, DescriptorTable, SegmentReg, SpecialRegs, StandardRegs,
+};
 
 /// Pinned M1-04 kernel command line (`ADR-0012`).
 pub const PINNED_CMDLINE: &str =
@@ -104,32 +106,26 @@ pub struct PreparedLinuxBoot {
 }
 
 fn read_u16_le(bytes: &[u8], off: usize) -> HvResult<u16> {
-    let slice = bytes
-        .get(off..off + 2)
-        .ok_or(HvError::BackendFailure {
-            code: -1,
-            context: "bzImage truncated reading u16 header field",
-        })?;
+    let slice = bytes.get(off..off + 2).ok_or(HvError::BackendFailure {
+        code: -1,
+        context: "bzImage truncated reading u16 header field",
+    })?;
     Ok(u16::from_le_bytes([slice[0], slice[1]]))
 }
 
 fn read_u32_le(bytes: &[u8], off: usize) -> HvResult<u32> {
-    let slice = bytes
-        .get(off..off + 4)
-        .ok_or(HvError::BackendFailure {
-            code: -1,
-            context: "bzImage truncated reading u32 header field",
-        })?;
+    let slice = bytes.get(off..off + 4).ok_or(HvError::BackendFailure {
+        code: -1,
+        context: "bzImage truncated reading u32 header field",
+    })?;
     Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
 fn read_u64_le(bytes: &[u8], off: usize) -> HvResult<u64> {
-    let slice = bytes
-        .get(off..off + 8)
-        .ok_or(HvError::BackendFailure {
-            code: -1,
-            context: "bzImage truncated reading u64 header field",
-        })?;
+    let slice = bytes.get(off..off + 8).ok_or(HvError::BackendFailure {
+        code: -1,
+        context: "bzImage truncated reading u64 header field",
+    })?;
     Ok(u64::from_le_bytes([
         slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
     ]))
@@ -215,7 +211,9 @@ pub fn parse_bzimage(bytes: &[u8]) -> HvResult<BzImageInfo> {
     let init_size = read_u32_le(bytes, HDR_INIT_SIZE_OFF)?;
 
     let hdr_jump = usize::from(bytes[HDR_JUMP_OFF]);
-    let setup_header_end = (HDR_MAGIC_OFF + hdr_jump).clamp(0x264, 0x290).min(bytes.len());
+    let setup_header_end = (HDR_MAGIC_OFF + hdr_jump)
+        .clamp(0x264, 0x290)
+        .min(bytes.len());
 
     Ok(BzImageInfo {
         setup_sects,
@@ -311,7 +309,13 @@ pub fn build_mp_tables(config_table_paddr: u32) -> (Vec<u8>, Vec<u8>) {
     (fps, cfg)
 }
 
-fn write_e820_entry(mem: &HostMemory, index: usize, addr: u64, size: u64, entry_type: u32) -> HvResult<()> {
+fn write_e820_entry(
+    mem: &HostMemory,
+    index: usize,
+    addr: u64,
+    size: u64,
+    entry_type: u32,
+) -> HvResult<()> {
     let base = BOOT_PARAMS_ADDR as usize + E820_TABLE_OFF + index * 20;
     mem.write_at(base, &addr.to_le_bytes())?;
     mem.write_at(base + 8, &size.to_le_bytes())?;
@@ -325,8 +329,14 @@ fn write_boot_page_tables_and_gdt(mem: &HostMemory) -> HvResult<()> {
     const PDE_MMIO_RW_2M: u64 = 0x9B;
 
     // 4-level identity paging for 0..1 GiB via 2 MiB huge pages + IOAPIC/LAPIC MMIO.
-    mem.write_at(PML4_ADDR as usize, &(PDPT_ADDR | PTE_PRESENT_RW).to_le_bytes())?;
-    mem.write_at(PDPT_ADDR as usize, &(PD_LOW_ADDR | PTE_PRESENT_RW).to_le_bytes())?;
+    mem.write_at(
+        PML4_ADDR as usize,
+        &(PDPT_ADDR | PTE_PRESENT_RW).to_le_bytes(),
+    )?;
+    mem.write_at(
+        PDPT_ADDR as usize,
+        &(PD_LOW_ADDR | PTE_PRESENT_RW).to_le_bytes(),
+    )?;
     for i in 0..512_u64 {
         let pde = (i << 21) | PDE_PRESENT_RW_2M;
         mem.write_at(PD_LOW_ADDR as usize + (i as usize) * 8, &pde.to_le_bytes())?;
@@ -589,7 +599,8 @@ mod tests {
         let payload_offset = (usize::from(setup_sects) + 1) * 512;
         let mut img = vec![0_u8; payload_offset + payload_len];
         img[HDR_SETUP_SECTS_OFF] = setup_sects;
-        img[HDR_BOOT_FLAG_OFF..HDR_BOOT_FLAG_OFF + 2].copy_from_slice(&BOOT_FLAG_MAGIC.to_le_bytes());
+        img[HDR_BOOT_FLAG_OFF..HDR_BOOT_FLAG_OFF + 2]
+            .copy_from_slice(&BOOT_FLAG_MAGIC.to_le_bytes());
         img[HDR_JUMP_OFF] = 0x70;
         img[HDR_MAGIC_OFF..HDR_MAGIC_OFF + 4].copy_from_slice(b"HdrS");
         img[HDR_VERSION_OFF..HDR_VERSION_OFF + 2].copy_from_slice(&0x020F_u16.to_le_bytes());
@@ -601,7 +612,8 @@ mod tests {
         img[HDR_RELOCATABLE_OFF] = 1;
         img[HDR_XLOADFLAGS_OFF..HDR_XLOADFLAGS_OFF + 2]
             .copy_from_slice(&XLF_KERNEL_64.to_le_bytes());
-        img[HDR_CMDLINE_SIZE_OFF..HDR_CMDLINE_SIZE_OFF + 4].copy_from_slice(&2048_u32.to_le_bytes());
+        img[HDR_CMDLINE_SIZE_OFF..HDR_CMDLINE_SIZE_OFF + 4]
+            .copy_from_slice(&2048_u32.to_le_bytes());
         img[HDR_PREF_ADDRESS_OFF..HDR_PREF_ADDRESS_OFF + 8]
             .copy_from_slice(&0x0100_0000_u64.to_le_bytes());
         img[HDR_INIT_SIZE_OFF..HDR_INIT_SIZE_OFF + 4]
@@ -674,15 +686,22 @@ mod tests {
         // Verify E820 entry count and reserved EBDA/ROM window containing MP tables.
         let mut count_byte = [0_u8; 1];
         prep.memory
-            .read_at(BOOT_PARAMS_ADDR as usize + E820_ENTRIES_OFF, &mut count_byte)
+            .read_at(
+                BOOT_PARAMS_ADDR as usize + E820_ENTRIES_OFF,
+                &mut count_byte,
+            )
             .unwrap();
         assert_eq!(count_byte[0], 3);
 
         // Verify identity PDE for IOAPIC and LAPIC.
         let mut buf = [0_u8; 8];
-        prep.memory.read_at(PD_MMIO_ADDR as usize + 502 * 8, &mut buf).unwrap();
+        prep.memory
+            .read_at(PD_MMIO_ADDR as usize + 502 * 8, &mut buf)
+            .unwrap();
         assert_eq!(u64::from_le_bytes(buf), 0xFEC0_009B);
-        prep.memory.read_at(PD_MMIO_ADDR as usize + 503 * 8, &mut buf).unwrap();
+        prep.memory
+            .read_at(PD_MMIO_ADDR as usize + 503 * 8, &mut buf)
+            .unwrap();
         assert_eq!(u64::from_le_bytes(buf), 0xFEE0_009B);
     }
 }

@@ -143,9 +143,8 @@ fn patch_cpuid_for_vcpu(base: &KvmCpuid2Buffer, vcpu_id: u32) -> KvmCpuid2Buffer
             0x0000_0001 => {
                 // Set Initial APIC ID (EBX[31:24]) and logical processor count >= 1 (EBX[23:16]).
                 let max_logical = ((entry.ebx >> 16) & 0xFF).max(1);
-                entry.ebx = (entry.ebx & 0x0000_FFFF)
-                    | (max_logical << 16)
-                    | ((vcpu_id & 0xFF) << 24);
+                entry.ebx =
+                    (entry.ebx & 0x0000_FFFF) | (max_logical << 16) | ((vcpu_id & 0xFF) << 24);
             }
             0x0000_000B | 0x0000_001F => {
                 // Extended topology x2APIC ID in EDX matches vCPU ID.
@@ -1311,7 +1310,10 @@ mod tests {
     #[test]
     fn cpuid_patching_sets_per_vcpu_apic_id_and_topology_edx() {
         let mut base = KvmCpuid2Buffer {
-            header: KvmCpuidHeader { nent: 3, padding: 0 },
+            header: KvmCpuidHeader {
+                nent: 3,
+                padding: 0,
+            },
             entries: [KvmCpuidEntry2::default(); MAX_CPUID_ENTRIES],
         };
         base.entries[0] = KvmCpuidEntry2 {
